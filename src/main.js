@@ -6,6 +6,8 @@ const appWindow = getCurrentWindow();
 
 // State
 let activeMode = 'copy'; // 'copy' | 'delete'
+let isMiniMode = false;
+let miniAutoCloseTimer = null;
 let mtThreads = 16; // number (1..128) or null when Off
 let sourceItems = []; // Array<{ path: string, is_dir: boolean }>
 let destPath = '';
@@ -13,7 +15,9 @@ let deleteItems = []; // Array<{ path: string, is_dir: boolean }>
 let isRunning = false;
 let isDeleting = false;
 
-// DOM Elements — Titlebar & Mode Switcher
+// DOM Elements — Shells & Titlebar
+const appShell = document.getElementById('app-shell');
+const miniShell = document.getElementById('mini-shell');
 const tabCopy = document.getElementById('tab-copy');
 const tabDelete = document.getElementById('tab-delete');
 const deleteTabBadge = document.getElementById('delete-tab-badge');
@@ -67,7 +71,32 @@ const terminalDrawer = document.getElementById('terminal-drawer');
 const btnToggleLog = document.getElementById('btn-toggle-log');
 const logOutput = document.getElementById('log-output');
 
-// DOM Elements — About, Tutorial & Auto Update
+// DOM Elements — About, Tutorial, Explorer & Auto Update
+const btnExplorerMenu = document.getElementById('btn-explorer-menu');
+const explorerMenuDot = document.getElementById('explorer-menu-dot');
+const explorerModal = document.getElementById('explorer-modal');
+const btnCtxX = document.getElementById('btn-ctx-x');
+const btnCtxClose = document.getElementById('btn-ctx-close');
+const btnCtxSave = document.getElementById('btn-ctx-save');
+const chkCtxPaste = document.getElementById('chk-ctx-paste');
+const chkCtxDelete = document.getElementById('chk-ctx-delete');
+const ctxPathWarning = document.getElementById('ctx-path-warning');
+const ctxStatusText = document.getElementById('ctx-status-text');
+
+// DOM Elements — Mini Mode
+const miniMtBadge = document.getElementById('mini-mt-badge');
+const btnMiniExpand = document.getElementById('btn-mini-expand');
+const miniRouteText = document.getElementById('mini-route-text');
+const miniStatusText = document.getElementById('mini-status-text');
+const miniPercentText = document.getElementById('mini-percent-text');
+const miniSpeedText = document.getElementById('mini-speed-text');
+const miniProgressFill = document.getElementById('mini-progress-fill');
+const miniResultBadge = document.getElementById('mini-result-badge');
+const chkMiniAutoClose = document.getElementById('chk-mini-autoclose');
+const btnMiniStop = document.getElementById('btn-mini-stop');
+const btnMiniRetry = document.getElementById('btn-mini-retry');
+const btnMiniDone = document.getElementById('btn-mini-done');
+
 const btnTutorial = document.getElementById('btn-tutorial');
 const tutorialModal = document.getElementById('tutorial-modal');
 const btnTutorialX = document.getElementById('btn-tutorial-x');
@@ -112,6 +141,50 @@ function pluralize(count, singular, plural = `${singular}s`) {
 document.getElementById('win-min').addEventListener('click', () => appWindow.minimize());
 document.getElementById('win-max').addEventListener('click', () => appWindow.toggleMaximize());
 document.getElementById('win-close').addEventListener('click', () => appWindow.close());
+document.getElementById('mini-win-min').addEventListener('click', () => appWindow.minimize());
+document.getElementById('mini-win-close').addEventListener('click', () => appWindow.close());
+
+// Preferences Persistence
+function savePrefs() {
+  try {
+    const prefs = {
+      mtThreads,
+      flagZ: document.getElementById('flag-z').checked,
+      flagE: document.getElementById('flag-e').checked,
+      miniAutoClose: chkMiniAutoClose.checked,
+    };
+    localStorage.setItem('zedcopy_prefs', JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem('zedcopy_prefs');
+    if (!raw) return;
+    const prefs = JSON.parse(raw);
+    if (prefs.mtThreads === null || (typeof prefs.mtThreads === 'number' && prefs.mtThreads >= 1 && prefs.mtThreads <= 128)) {
+      mtThreads = prefs.mtThreads;
+      syncMtUI();
+    }
+    if (typeof prefs.flagZ === 'boolean') {
+      document.getElementById('flag-z').checked = prefs.flagZ;
+    }
+    if (typeof prefs.flagE === 'boolean') {
+      document.getElementById('flag-e').checked = prefs.flagE;
+    }
+    if (typeof prefs.miniAutoClose === 'boolean') {
+      chkMiniAutoClose.checked = prefs.miniAutoClose;
+    }
+  } catch {
+    // Ignore parse errors
+  }
+}
+
+document.getElementById('flag-z').addEventListener('change', savePrefs);
+document.getElementById('flag-e').addEventListener('change', savePrefs);
+chkMiniAutoClose.addEventListener('change', savePrefs);
 
 // Mode Switcher
 function switchMode(mode) {
@@ -148,6 +221,7 @@ mtPresets.forEach((btn) => {
     const val = Number(btn.dataset.mt);
     mtThreads = val === 0 ? null : val;
     syncMtUI();
+    savePrefs();
   });
 });
 
@@ -156,6 +230,7 @@ function applyCustomMtInput() {
   if (raw === '') {
     mtThreads = null;
     syncMtUI();
+    savePrefs();
     return;
   }
   const parsed = Number.parseInt(raw, 10);
@@ -167,6 +242,7 @@ function applyCustomMtInput() {
     mtThreads = parsed;
   }
   syncMtUI();
+  savePrefs();
 }
 
 inputMtCustom.addEventListener('change', applyCustomMtInput);
@@ -175,12 +251,14 @@ inputMtCustom.addEventListener('input', () => {
   if (raw === '') {
     mtThreads = null;
     mtPresets.forEach((btn) => btn.classList.toggle('active', Number(btn.dataset.mt) === 0));
+    savePrefs();
     return;
   }
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 128) {
     mtThreads = parsed;
     mtPresets.forEach((btn) => btn.classList.toggle('active', Number(btn.dataset.mt) === mtThreads));
+    savePrefs();
   }
 });
 
@@ -611,12 +689,122 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!deleteConfirmModal.classList.contains('hidden')) {
       closeDeleteModal();
+    } else if (!explorerModal.classList.contains('hidden')) {
+      closeExplorerModal();
     } else if (!tutorialModal.classList.contains('hidden')) {
       closeTutorialModal();
     } else if (!aboutModal.classList.contains('hidden')) {
       closeAboutModal();
     }
   }
+});
+
+// Explorer Context Menu Modal
+async function refreshContextMenuStatus(updateCheckboxes = false) {
+  try {
+    const status = await invoke('get_context_menu_status');
+    const anyEnabled = status.paste_enabled || status.delete_enabled;
+    explorerMenuDot.classList.toggle('hidden', !anyEnabled);
+    if (updateCheckboxes) {
+      chkCtxPaste.checked = status.paste_enabled;
+      chkCtxDelete.checked = status.delete_enabled;
+      ctxPathWarning.classList.toggle('hidden', !status.path_mismatch);
+      if (anyEnabled) {
+        const activeList = [
+          status.paste_enabled ? 'Paste' : null,
+          status.delete_enabled ? 'Delete' : null,
+        ].filter(Boolean).join(' & ');
+        ctxStatusText.textContent = `Enabled (${activeList}) for ${status.registered_exe || status.current_exe}`;
+      } else {
+        ctxStatusText.textContent = 'Not registered in Explorer right-click menu.';
+      }
+    }
+  } catch {
+    // Ignore non-Windows / error
+  }
+}
+
+async function openExplorerModal() {
+  explorerModal.classList.remove('hidden');
+  await refreshContextMenuStatus(true);
+}
+
+function closeExplorerModal() {
+  explorerModal.classList.add('hidden');
+}
+
+btnExplorerMenu.addEventListener('click', openExplorerModal);
+btnCtxX.addEventListener('click', closeExplorerModal);
+btnCtxClose.addEventListener('click', closeExplorerModal);
+explorerModal.addEventListener('click', (e) => {
+  if (e.target === explorerModal) {
+    closeExplorerModal();
+  }
+});
+
+btnCtxSave.addEventListener('click', async () => {
+  btnCtxSave.disabled = true;
+  btnCtxSave.textContent = 'Applying...';
+  try {
+    const status = await invoke('set_context_menu', {
+      pasteEnabled: chkCtxPaste.checked,
+      deleteEnabled: chkCtxDelete.checked,
+    });
+    const anyEnabled = status.paste_enabled || status.delete_enabled;
+    explorerMenuDot.classList.toggle('hidden', !anyEnabled);
+    ctxPathWarning.classList.toggle('hidden', !status.path_mismatch);
+    ctxStatusText.textContent = anyEnabled
+      ? `Saved! Active for ${status.current_exe}`
+      : 'Removed ZedCopy entries from Explorer right-click menu.';
+  } catch (err) {
+    ctxStatusText.textContent = `Error: ${err}`;
+  } finally {
+    btnCtxSave.disabled = false;
+    btnCtxSave.textContent = 'Apply Changes';
+  }
+});
+
+// Mini Mode Transitions & Controls
+function updateMiniHeaderAndRoute() {
+  miniMtBadge.textContent = mtThreads ? `/MT:${mtThreads}` : '1-THREAD';
+  if (sourceItems.length > 0 && destPath) {
+    const label = sourceItems.length === 1 ? sourceItems[0].path : `${sourceItems.length} items`;
+    miniRouteText.textContent = `${label} → ${destPath}`;
+    miniRouteText.title = `${label} → ${destPath}`;
+  } else if (destPath) {
+    miniRouteText.textContent = `Destination: ${destPath}`;
+    miniRouteText.title = destPath;
+  } else {
+    miniRouteText.textContent = 'Preparing transfer...';
+  }
+}
+
+async function enterMiniMode(resizeWindow = true) {
+  isMiniMode = true;
+  appShell.classList.add('hidden');
+  miniShell.classList.remove('hidden');
+  updateMiniHeaderAndRoute();
+  if (resizeWindow) {
+    await invoke('set_window_mode', { mini: true });
+  }
+}
+
+async function exitMiniMode() {
+  if (miniAutoCloseTimer) {
+    clearTimeout(miniAutoCloseTimer);
+    miniAutoCloseTimer = null;
+  }
+  isMiniMode = false;
+  miniShell.classList.add('hidden');
+  appShell.classList.remove('hidden');
+  await invoke('set_window_mode', { mini: false });
+}
+
+btnMiniExpand.addEventListener('click', () => exitMiniMode());
+btnMiniDone.addEventListener('click', () => appWindow.close());
+miniResultBadge.addEventListener('click', async () => {
+  await exitMiniMode();
+  expandAndScrollLog();
 });
 
 // Tutorial Modal
@@ -756,6 +944,9 @@ listen('update-status', (event) => {
 });
 
 async function initAppInfoAndAutoUpdate() {
+  loadPrefs();
+  refreshContextMenuStatus(false);
+
   try {
     const info = await invoke('get_app_info');
     aboutVersionPill.textContent = info.version;
@@ -765,6 +956,34 @@ async function initAppInfoAndAutoUpdate() {
     aboutUpdateStatus.textContent = `ZedCopy ${info.version} is up to date`;
   } catch {
     // Fallback values from markup remain intact
+  }
+
+  try {
+    const ctx = await invoke('get_startup_context');
+    if (ctx.mode === 'paste') {
+      if (ctx.destination) {
+        setDestination(ctx.destination);
+      }
+      if (ctx.sources && ctx.sources.length > 0) {
+        await addSourcePaths(ctx.sources);
+      }
+      await enterMiniMode(false);
+      if (ctx.auto_start && sourceItems.length > 0 && destPath) {
+        await startCopyOperation();
+      } else {
+        miniStatusText.textContent = 'Clipboard has no files/folders — copy with Ctrl+C first';
+        btnMiniRetry.textContent = 'Read Clipboard';
+        btnMiniRetry.classList.remove('hidden');
+        btnMiniDone.classList.remove('hidden');
+      }
+    } else if (ctx.mode === 'delete') {
+      switchMode('delete');
+      if (ctx.sources && ctx.sources.length > 0) {
+        await addDeletePaths(ctx.sources);
+      }
+    }
+  } catch {
+    // Ignore startup context errors
   }
 
   setTimeout(() => {
@@ -859,11 +1078,19 @@ appWindow.onDragDropEvent(async (event) => {
 });
 
 // Robocopy Execution
-btnStart.addEventListener('click', async () => {
+async function startCopyOperation() {
   if (isRunning) return;
   if (sourceItems.length === 0 || !destPath) {
     statusText.textContent = 'Error: Please specify both Source and Destination first.';
+    if (isMiniMode) {
+      miniStatusText.textContent = 'Error: Missing Source or Destination.';
+    }
     return;
+  }
+
+  if (miniAutoCloseTimer) {
+    clearTimeout(miniAutoCloseTimer);
+    miniAutoCloseTimer = null;
   }
 
   isRunning = true;
@@ -877,6 +1104,22 @@ btnStart.addEventListener('click', async () => {
   progressFill.style.width = '';
   progressFill.classList.add('indeterminate');
   statusText.textContent = 'Calculating total files & size...';
+
+  if (isMiniMode) {
+    updateMiniHeaderAndRoute();
+    miniResultBadge.className = 'result-badge hidden';
+    miniResultBadge.textContent = '';
+    miniProgressFill.classList.remove('success', 'warn', 'danger');
+    miniPercentText.textContent = '0%';
+    miniSpeedText.textContent = '0.0 MB/s';
+    miniProgressFill.style.width = '';
+    miniProgressFill.classList.add('indeterminate');
+    miniStatusText.textContent = 'Calculating total files & size...';
+    btnMiniStop.classList.remove('hidden');
+    btnMiniRetry.classList.add('hidden');
+    btnMiniDone.classList.add('hidden');
+  }
+
   clearLogs();
 
   const options = {
@@ -895,9 +1138,30 @@ btnStart.addEventListener('click', async () => {
     setCopyResultBadge('error', '✕ ERROR', `Failed to launch Robocopy: ${err}`);
     resetRunState('Failed to launch Robocopy.', 'error');
   }
+}
+
+btnStart.addEventListener('click', startCopyOperation);
+
+btnMiniRetry.addEventListener('click', async () => {
+  if (isRunning) return;
+  if (sourceItems.length === 0) {
+    const clipPaths = await invoke('read_clipboard_paths');
+    if (clipPaths && clipPaths.length > 0) {
+      await addSourcePaths(clipPaths);
+    } else {
+      miniStatusText.textContent = 'Clipboard still has no files or folders.';
+      return;
+    }
+  }
+  await startCopyOperation();
 });
 
 btnCancel.addEventListener('click', async () => {
+  await invoke('cancel_robocopy');
+  appendLog('[SYSTEM] Process cancelled by user.');
+});
+
+btnMiniStop.addEventListener('click', async () => {
   await invoke('cancel_robocopy');
   appendLog('[SYSTEM] Process cancelled by user.');
 });
@@ -906,6 +1170,10 @@ function setCopyResultBadge(variant, label, tooltip) {
   copyResultBadge.className = `result-badge ${variant}`;
   copyResultBadge.textContent = label;
   copyResultBadge.title = `${tooltip} (Click to view Output Log)`;
+
+  miniResultBadge.className = `result-badge ${variant}`;
+  miniResultBadge.textContent = label;
+  miniResultBadge.title = `${tooltip} (Click to open Full UI & Output Log)`;
 }
 
 function setDeleteResultBadge(variant, label, tooltip) {
@@ -919,18 +1187,44 @@ function resetRunState(message, outcome = 'success') {
   btnStart.disabled = false;
   btnCancel.classList.add('hidden');
   progressFill.classList.remove('indeterminate', 'success', 'warn', 'danger');
+  miniProgressFill.classList.remove('indeterminate', 'success', 'warn', 'danger');
+
   if (outcome === 'success') {
     progressFill.classList.add('success');
     progressFill.style.width = '100%';
     copyPercentText.textContent = '100%';
+    miniProgressFill.classList.add('success');
+    miniProgressFill.style.width = '100%';
+    miniPercentText.textContent = '100%';
   } else if (outcome === 'warn') {
     progressFill.classList.add('warn');
     progressFill.style.width = '100%';
     copyPercentText.textContent = '100%';
+    miniProgressFill.classList.add('warn');
+    miniProgressFill.style.width = '100%';
+    miniPercentText.textContent = '100%';
   } else if (outcome === 'error') {
     progressFill.classList.add('danger');
+    miniProgressFill.classList.add('danger');
   }
+
   statusText.textContent = message;
+  miniStatusText.textContent = message;
+
+  btnMiniStop.classList.add('hidden');
+  btnMiniDone.classList.remove('hidden');
+  if (outcome === 'error' || outcome === 'stopped') {
+    btnMiniRetry.textContent = 'Retry';
+    btnMiniRetry.classList.remove('hidden');
+  } else {
+    btnMiniRetry.classList.add('hidden');
+  }
+
+  if (isMiniMode && outcome === 'success' && chkMiniAutoClose.checked) {
+    miniAutoCloseTimer = setTimeout(() => {
+      appWindow.close();
+    }, 1500);
+  }
 }
 
 // Listen to Rust Backend Events
@@ -938,16 +1232,28 @@ listen('robocopy-progress', (event) => {
   if (!isRunning) return;
   const p = event.payload;
   const pct = Math.max(0, Math.min(100, p.percent || 0));
+  const pctWidth = `${pct.toFixed(1)}%`;
+  const pctText = `${Math.round(pct)}%`;
+  const speedStr = `${(p.speed_mbs || 0).toFixed(1)} MB/s`;
 
   progressFill.classList.remove('indeterminate');
-  progressFill.style.width = `${pct.toFixed(1)}%`;
-  copyPercentText.textContent = `${Math.round(pct)}%`;
-  speedText.textContent = `${(p.speed_mbs || 0).toFixed(1)} MB/s`;
+  progressFill.style.width = pctWidth;
+  copyPercentText.textContent = pctText;
+  speedText.textContent = speedStr;
 
   const filePart = p.total_files > 0 ? `${p.done_files}/${p.total_files} files` : `${p.done_files} files`;
   const sizePart = p.total_bytes > 0 ? ` • ${formatBytes(p.done_bytes)} / ${formatBytes(p.total_bytes)}` : '';
   const currentPart = p.current_file ? ` — ${p.current_file}` : '';
-  statusText.textContent = `Copying (${filePart}${sizePart})${currentPart}`;
+  const statusLine = `Copying (${filePart}${sizePart})${currentPart}`;
+  statusText.textContent = statusLine;
+
+  if (isMiniMode) {
+    miniProgressFill.classList.remove('indeterminate');
+    miniProgressFill.style.width = pctWidth;
+    miniPercentText.textContent = pctText;
+    miniSpeedText.textContent = speedStr;
+    miniStatusText.textContent = statusLine;
+  }
 });
 
 function checkSummarySpeed(lines) {

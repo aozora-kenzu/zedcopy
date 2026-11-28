@@ -18,7 +18,7 @@ A fast, lightweight, portable Windows utility for high-speed file transfers (`ro
 Get the latest portable build from the [GitHub Releases](https://github.com/aozora-kenzu/zedcopy/releases/latest) page:
 
 - **Standalone Portable `.exe`**: [zedcopy.exe](https://github.com/aozora-kenzu/zedcopy/releases/latest/download/zedcopy.exe) — single-file executable, no installation required.
-- **Portable `.zip` Archive**: Download `ZedCopy-v0.2.2-windows-x64-portable.zip` from [Latest Release](https://github.com/aozora-kenzu/zedcopy/releases/latest) — includes `zedcopy.exe`, `README.md`, and `LICENSE`.
+- **Portable `.zip` Archive**: Download `ZedCopy-v0.2.3-windows-x64-portable.zip` from [Latest Release](https://github.com/aozora-kenzu/zedcopy/releases/latest) — includes `zedcopy.exe`, `README.md`, and `LICENSE`.
 
 ---
 
@@ -35,6 +35,7 @@ Get the latest portable build from the [GitHub Releases](https://github.com/aozo
   - Clears read-only attributes automatically when removing stubborn files/folders and blocks drive-root deletion (`C:\`, `D:\`, etc.) for safety.
 - **Realtime Progress, Live Speed & Action Bar Result Badges**: Pre-scans source/delete targets to display live percentage (`0%–100%`), item/file counts, transferred bytes, active filename, realtime `MB/s` throughput, and a clickable status badge (`✓ SUCCESS`, `⚠ WARNING`, `✕ ERROR`, `■ STOPPED`) aligned beside the action button.
 - **High-Speed Batched Output Log**: Uses IPC log batching, concurrent `stderr` draining, and a 600-line ring buffer with throttled `requestAnimationFrame` rendering so massive multi-thousand-file transfers never freeze the UI even with the Output Log expanded.
+- **Windows Explorer Context Menu (`HKCU`) & Mini Transfer Mode**: Toggle **Paste here with ZedCopy** and **Delete with ZedCopy** in the Windows Explorer right-click menu with **no Administrator rights required**. Copy files normally with `Ctrl+C`, right-click inside any target folder, and launch a compact always-on-top **Mini Mode** popup that transfers automatically using your saved `/MT` settings (with one-click **Full UI** expansion and optional **Auto-close on success**).
 - **Built-in Tutorial Info & Portable Auto-Updater**: Includes an in-app **Tutorial Info** usage guide alongside **About**, automatic GitHub Release update checks with a notification banner, manual **Check App Update**, and **Update & Restart** self-replacement for portable `.exe` users.
 - **Native HiDPI Drag & Drop & Silent Execution**: Converts physical cursor coordinates with `devicePixelRatio` for accurate drop-zone targeting on scaled Windows displays and executes `robocopy` without flashing console windows (`CREATE_NO_WINDOW`).
 - **Collapsible Output Log Drawer**: Streams live Robocopy and deletion logs with minimize/expand and clear controls.

@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -17,8 +17,26 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_REPO: &str = "aozora-kenzu/zedcopy";
 
+#[derive(Serialize, Clone, Default)]
+pub struct StartupContext {
+    pub mode: String,
+    pub sources: Vec<String>,
+    pub destination: String,
+    pub auto_start: bool,
+}
+
+#[derive(Serialize)]
+pub struct ContextMenuStatus {
+    pub paste_enabled: bool,
+    pub delete_enabled: bool,
+    pub registered_exe: Option<String>,
+    pub current_exe: String,
+    pub path_mismatch: bool,
+}
+
 struct AppState {
     cancel_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    startup_context: StartupContext,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +379,294 @@ async fn apply_portable_update(app: AppHandle, download_url: String) -> Result<(
 
     app.exit(0);
     Ok(())
+}
+
+#[cfg(windows)]
+mod clipboard_win {
+    use std::ffi::c_void;
+
+    const CF_HDROP: u32 = 15;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(
+            h_drop: *mut c_void,
+            i_file: u32,
+            lpsz_file: *mut u16,
+            cch: u32,
+        ) -> u32;
+    }
+
+    pub fn read_files() -> Vec<String> {
+        let mut paths = Vec::new();
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return paths;
+            }
+            let h_drop = GetClipboardData(CF_HDROP);
+            if !h_drop.is_null() {
+                let count = DragQueryFileW(h_drop, u32::MAX, std::ptr::null_mut(), 0);
+                for idx in 0..count {
+                    let len = DragQueryFileW(h_drop, idx, std::ptr::null_mut(), 0);
+                    if len > 0 {
+                        let mut buf = vec![0u16; (len as usize) + 1];
+                        let written = DragQueryFileW(h_drop, idx, buf.as_mut_ptr(), len + 1);
+                        if written > 0 {
+                            let s = String::from_utf16_lossy(&buf[..written as usize]);
+                            if !s.is_empty() {
+                                paths.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+        paths
+    }
+}
+
+#[cfg(not(windows))]
+mod clipboard_win {
+    pub fn read_files() -> Vec<String> {
+        Vec::new()
+    }
+}
+
+fn normalize_cli_path(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('"').to_string();
+    if s.len() == 2 && s.as_bytes()[1] == b':' {
+        s.push('\\');
+    }
+    s
+}
+
+fn parse_startup_context() -> StartupContext {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() >= 2 && args[0] == "--paste" {
+        let destination = normalize_cli_path(&args[1]);
+        let sources = clipboard_win::read_files();
+        let auto_start = !sources.is_empty() && !destination.is_empty();
+        return StartupContext {
+            mode: "paste".to_string(),
+            sources,
+            destination,
+            auto_start,
+        };
+    }
+
+    if args.len() >= 2 && args[0] == "--delete" {
+        let target = normalize_cli_path(&args[1]);
+        let sources = if target.is_empty() {
+            Vec::new()
+        } else {
+            vec![target]
+        };
+        return StartupContext {
+            mode: "delete".to_string(),
+            sources,
+            destination: String::new(),
+            auto_start: false,
+        };
+    }
+
+    StartupContext {
+        mode: "normal".to_string(),
+        sources: Vec::new(),
+        destination: String::new(),
+        auto_start: false,
+    }
+}
+
+fn apply_window_mode(window: &tauri::WebviewWindow, mini: bool) {
+    if mini {
+        let _ = window.unmaximize();
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(420.0, 165.0))));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(490.0, 185.0)));
+        let _ = window.set_always_on_top(true);
+        let _ = window.center();
+    } else {
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(680.0, 460.0))));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(860.0, 580.0)));
+        let _ = window.center();
+    }
+}
+
+#[tauri::command]
+fn get_startup_context(state: State<'_, AppState>) -> StartupContext {
+    state.startup_context.clone()
+}
+
+#[tauri::command]
+fn set_window_mode(window: tauri::WebviewWindow, mini: bool) -> Result<(), String> {
+    apply_window_mode(&window, mini);
+    Ok(())
+}
+
+#[tauri::command]
+fn read_clipboard_paths() -> Vec<String> {
+    clipboard_win::read_files()
+}
+
+#[cfg(windows)]
+const PASTE_CONTEXT_KEYS: &[(&str, &str)] = &[
+    (
+        "Software\\Classes\\Directory\\Background\\shell\\ZedCopyPaste",
+        "Paste here with ZedCopy",
+    ),
+    (
+        "Software\\Classes\\Directory\\shell\\ZedCopyPaste",
+        "Paste into folder with ZedCopy",
+    ),
+    (
+        "Software\\Classes\\Drive\\shell\\ZedCopyPaste",
+        "Paste into drive with ZedCopy",
+    ),
+];
+
+#[cfg(windows)]
+const DELETE_CONTEXT_KEYS: &[(&str, &str)] = &[
+    (
+        "Software\\Classes\\*\\shell\\ZedCopyDelete",
+        "Delete with ZedCopy",
+    ),
+    (
+        "Software\\Classes\\Directory\\shell\\ZedCopyDelete",
+        "Delete with ZedCopy",
+    ),
+];
+
+#[cfg(windows)]
+fn extract_command_exe(cmd_val: &str) -> Option<String> {
+    let trimmed = cmd_val.trim();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        after_quote
+            .find('"')
+            .map(|end| after_quote[..end].to_string())
+    } else {
+        trimmed.split_whitespace().next().map(|s| s.to_string())
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn get_context_menu_status() -> ContextMenuStatus {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let current_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let paste_cmd: Option<String> = hkcu
+        .open_subkey(format!("{}\\command", PASTE_CONTEXT_KEYS[0].0))
+        .ok()
+        .and_then(|k| k.get_value::<String, _>("").ok());
+    let delete_cmd: Option<String> = hkcu
+        .open_subkey(format!("{}\\command", DELETE_CONTEXT_KEYS[0].0))
+        .ok()
+        .and_then(|k| k.get_value::<String, _>("").ok());
+
+    let paste_enabled = paste_cmd.is_some();
+    let delete_enabled = delete_cmd.is_some();
+    let registered_exe = paste_cmd
+        .or(delete_cmd)
+        .and_then(|c| extract_command_exe(&c));
+
+    let path_mismatch = match &registered_exe {
+        Some(reg) if !current_exe.is_empty() => !reg.eq_ignore_ascii_case(&current_exe),
+        _ => false,
+    };
+
+    ContextMenuStatus {
+        paste_enabled,
+        delete_enabled,
+        registered_exe,
+        current_exe,
+        path_mismatch,
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn get_context_menu_status() -> ContextMenuStatus {
+    ContextMenuStatus {
+        paste_enabled: false,
+        delete_enabled: false,
+        registered_exe: None,
+        current_exe: String::new(),
+        path_mismatch: false,
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn set_context_menu(paste_enabled: bool, delete_enabled: bool) -> Result<ContextMenuStatus, String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate current executable: {}", e))?;
+    let exe_str = exe_path.to_string_lossy().to_string();
+    let icon_val = format!("{},0", exe_str);
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+    for (key_path, label) in PASTE_CONTEXT_KEYS {
+        if paste_enabled {
+            let (key, _) = hkcu
+                .create_subkey(key_path)
+                .map_err(|e| format!("Failed to register Explorer paste menu: {}", e))?;
+            key.set_value("", label)
+                .map_err(|e| format!("Failed to write menu label: {}", e))?;
+            key.set_value("Icon", &icon_val)
+                .map_err(|e| format!("Failed to write menu icon: {}", e))?;
+            let (cmd_key, _) = key
+                .create_subkey("command")
+                .map_err(|e| format!("Failed to write menu command key: {}", e))?;
+            cmd_key
+                .set_value("", &format!("\"{}\" --paste \"%V\"", exe_str))
+                .map_err(|e| format!("Failed to write menu command: {}", e))?;
+        } else {
+            let _ = hkcu.delete_subkey_all(key_path);
+        }
+    }
+
+    for (key_path, label) in DELETE_CONTEXT_KEYS {
+        if delete_enabled {
+            let (key, _) = hkcu
+                .create_subkey(key_path)
+                .map_err(|e| format!("Failed to register Explorer delete menu: {}", e))?;
+            key.set_value("", label)
+                .map_err(|e| format!("Failed to write menu label: {}", e))?;
+            key.set_value("Icon", &icon_val)
+                .map_err(|e| format!("Failed to write menu icon: {}", e))?;
+            let (cmd_key, _) = key
+                .create_subkey("command")
+                .map_err(|e| format!("Failed to write menu command key: {}", e))?;
+            cmd_key
+                .set_value("", &format!("\"{}\" --delete \"%1\"", exe_str))
+                .map_err(|e| format!("Failed to write menu command: {}", e))?;
+        } else {
+            let _ = hkcu.delete_subkey_all(key_path);
+        }
+    }
+
+    Ok(get_context_menu_status())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn set_context_menu(_paste_enabled: bool, _delete_enabled: bool) -> Result<ContextMenuStatus, String> {
+    Err("Explorer Context Menu is only supported on Windows.".to_string())
 }
 
 #[tauri::command]
@@ -1187,15 +1493,32 @@ async fn cancel_robocopy(state: State<'_, AppState>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let startup_context = parse_startup_context();
+    let start_in_mini = startup_context.mode == "paste";
+
     tauri::Builder::default()
         .manage(AppState {
             cancel_tx: Arc::new(Mutex::new(None)),
+            startup_context,
+        })
+        .setup(move |app| {
+            if start_in_mini {
+                if let Some(window) = app.get_webview_window("main") {
+                    apply_window_mode(&window, true);
+                }
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             resolve_directory,
             pick_files,
             pick_folders,
             pick_folder,
+            get_startup_context,
+            set_window_mode,
+            read_clipboard_paths,
+            get_context_menu_status,
+            set_context_menu,
             inspect_paths,
             start_robocopy,
             cancel_robocopy,

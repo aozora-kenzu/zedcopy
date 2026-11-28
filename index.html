@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div id="app-shell" class="app-shell">
     <!-- Custom Frameless Header inspired by Zed.dev -->
     <header class="titlebar" data-tauri-drag-region>
       <div class="titlebar-left" data-tauri-drag-region>
@@ -43,6 +43,13 @@
 
       <!-- Custom Window Controls -->
       <div class="titlebar-right">
+        <button id="btn-explorer-menu" class="about-btn" title="Windows Explorer Right-Click Context Menu">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Explorer</span>
+          <span id="explorer-menu-dot" class="update-dot hidden" title="Explorer Context Menu active"></span>
+        </button>
         <button id="btn-tutorial" class="about-btn" title="How to use ZedCopy (Tutorial Guide)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
@@ -372,7 +379,7 @@
           <div class="about-hero-text">
             <div class="about-hero-title">
               <span>ZedCopy</span>
-              <span id="about-version-pill" class="version-pill">v0.2.2</span>
+              <span id="about-version-pill" class="version-pill">v0.2.3</span>
             </div>
             <div class="about-hero-subtitle">Portable Fast Robocopy &amp; Recursive Delete Manager</div>
           </div>
@@ -382,7 +389,7 @@
         <div class="about-card about-update-card">
           <div class="about-update-info">
             <div class="about-update-title">Application Update</div>
-            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.2 is up to date</div>
+            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.3 is up to date</div>
           </div>
           <div class="about-update-actions">
             <button id="btn-check-update" class="btn-secondary" type="button">Check App Update</button>
@@ -398,7 +405,7 @@
         <!-- Metadata Grid Card -->
         <div class="about-card about-meta-grid">
           <span class="meta-label">Version</span>
-          <span id="about-meta-version" class="meta-value mono teal">v0.2.2</span>
+          <span id="about-meta-version" class="meta-value mono teal">v0.2.3</span>
 
           <span class="meta-label">Developer</span>
           <span class="meta-value">AKZ Team</span>
@@ -474,8 +481,9 @@
         </div>
 
         <div class="about-card tutorial-section">
-          <div class="tutorial-section-title">3. Output Log &amp; Portable Updates</div>
+          <div class="tutorial-section-title">3. Explorer Context Menu, Output Log &amp; Portable Updates</div>
           <ul class="tutorial-list">
+            <li><strong>Explorer Context Menu (HKCU) &amp; Mini Mode:</strong> Click <strong>Explorer</strong> in the titlebar to enable <strong>Paste here with ZedCopy</strong> and <strong>Delete with ZedCopy</strong> (no Admin rights needed). Copy files with <span class="tutorial-kbd">Ctrl+C</span>, right-click inside a target folder, and pick <strong>Paste here with ZedCopy</strong> to run in compact <strong>Mini Mode</strong> automatically.</li>
             <li><strong>High-Speed Output Log:</strong> Logs are batched and capped to the latest 600 lines for smooth performance on massive transfers. Use <strong>Minimize / Expand</strong> or <strong>Clear Log</strong> anytime.</li>
             <li><strong>Auto-Update &amp; Restart:</strong> ZedCopy automatically checks GitHub Releases on launch. Open <strong>About</strong> to run a manual <strong>Check App Update</strong> or click <strong>Update &amp; Restart</strong> to self-replace the portable executable and relaunch.</li>
           </ul>
@@ -484,6 +492,107 @@
 
       <div class="modal-footer tutorial-footer">
         <button id="btn-tutorial-close" class="btn-primary" type="button">Got It, Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mini Transfer Mode Shell (Compact Popup for Explorer Paste) -->
+  <div id="mini-shell" class="mini-shell hidden">
+    <header class="mini-titlebar" data-tauri-drag-region>
+      <div class="mini-brand" data-tauri-drag-region>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+        <span class="app-name">ZedCopy</span>
+        <span id="mini-mt-badge" class="app-tag">/MT:16</span>
+      </div>
+      <div class="mini-win-actions">
+        <button id="btn-mini-expand" class="ghost-btn" type="button" title="Switch to Full UI">Full UI</button>
+        <button id="mini-win-min" class="win-btn" type="button" title="Minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="5.5" width="8" height="1" fill="currentColor"/></svg>
+        </button>
+        <button id="mini-win-close" class="win-btn close" type="button" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="mini-body">
+      <div id="mini-route-text" class="mini-route mono">Preparing transfer...</div>
+      <div class="progress-meta">
+        <span id="mini-status-text">Reading clipboard...</span>
+        <div class="progress-stats mono">
+          <span id="mini-percent-text">0%</span>
+          <span id="mini-speed-text">0.0 MB/s</span>
+        </div>
+      </div>
+      <div class="progress-track mini-track">
+        <div id="mini-progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <footer class="mini-footer">
+      <div class="mini-footer-left">
+        <button id="mini-result-badge" type="button" class="result-badge hidden" title="Click to open Full UI &amp; Output Log"></button>
+        <label class="mini-autoclose-wrap" title="Close Mini Mode automatically 1.5s after a successful copy">
+          <input id="chk-mini-autoclose" type="checkbox" />
+          <span>Auto-close on success</span>
+        </label>
+      </div>
+      <div class="mini-footer-actions">
+        <button id="btn-mini-stop" class="btn-danger hidden" type="button">Stop</button>
+        <button id="btn-mini-retry" class="btn-primary hidden" type="button">Start</button>
+        <button id="btn-mini-done" class="btn-secondary hidden" type="button">Close</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Windows Explorer Context Menu Modal (HKCU) -->
+  <div id="explorer-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="explorer-modal-title">
+    <div class="modal-card explorer-modal-card">
+      <div class="modal-header about-header">
+        <div class="tutorial-title-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <h2 id="explorer-modal-title">Windows Explorer Context Menu</h2>
+        </div>
+        <button id="btn-ctx-x" class="about-x-btn" type="button" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body about-body">
+        <div class="about-card about-desc-card">
+          Adds right-click shortcuts in Windows Explorer under your user profile (<strong>HKCU</strong>) — <strong>no Administrator rights required</strong>.
+        </div>
+
+        <label class="about-card ctx-toggle-card">
+          <div class="ctx-toggle-info">
+            <div class="ctx-toggle-title">Paste here with ZedCopy <span class="app-tag">MINI MODE</span></div>
+            <div class="ctx-toggle-desc">Copy files/folders normally with <span class="tutorial-kbd">Ctrl+C</span>, then right-click inside a target folder and select <strong>Paste here with ZedCopy</strong> to launch a compact Mini Mode transfer automatically.</div>
+          </div>
+          <input id="chk-ctx-paste" class="ctx-checkbox" type="checkbox" />
+        </label>
+
+        <label class="about-card ctx-toggle-card">
+          <div class="ctx-toggle-info">
+            <div class="ctx-toggle-title">Delete with ZedCopy</div>
+            <div class="ctx-toggle-desc">Right-click any file or folder in Explorer to stage it into the <strong>Delete Queue</strong> (always requires confirmation before deleting).</div>
+          </div>
+          <input id="chk-ctx-delete" class="ctx-checkbox" type="checkbox" />
+        </label>
+
+        <div id="ctx-path-warning" class="ctx-warn-box hidden">
+          Registered executable path differs from this portable <code>zedcopy.exe</code> location. Click <strong>Apply Changes</strong> to update the shortcut path.
+        </div>
+
+        <div id="ctx-status-text" class="about-update-status mono"></div>
+      </div>
+
+      <div class="modal-footer tutorial-footer">
+        <button id="btn-ctx-close" class="btn-secondary" type="button">Close</button>
+        <button id="btn-ctx-save" class="btn-primary" type="button">Apply Changes</button>
       </div>
     </div>
   </div>
