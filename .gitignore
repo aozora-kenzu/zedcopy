@@ -1,0 +1,7 @@
+node_modules/
+dist/
+src-tauri/target/
+release-assets/
+*.update.tmp.exe
+.DS_Store
+Thumbs.db
