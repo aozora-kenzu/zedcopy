@@ -43,6 +43,13 @@
 
       <!-- Custom Window Controls -->
       <div class="titlebar-right">
+        <button id="btn-tutorial" class="about-btn" title="How to use ZedCopy (Tutorial Guide)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+          </svg>
+          <span>Tutorial Info</span>
+        </button>
         <button id="btn-about" class="about-btn" title="About ZedCopy &amp; Check Updates">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="10"></circle>
@@ -128,22 +135,30 @@
               <span>SOURCE</span>
               <span id="source-count" class="count-pill hidden">0</span>
             </div>
-            <button id="btn-clear-src" class="ghost-btn" title="Clear source list">Clear</button>
+            <div class="pane-actions">
+              <button id="btn-browse-src-files" class="ghost-btn" type="button" title="Browse source files">+ Files</button>
+              <button id="btn-browse-src-folders" class="ghost-btn" type="button" title="Browse source folders">+ Folders</button>
+              <button id="btn-clear-src" class="ghost-btn" type="button" title="Clear source list">Clear</button>
+            </div>
           </div>
 
           <div class="path-bar">
             <input id="input-source" type="text" placeholder="Type a source path and press Enter, or drag &amp; drop..." spellcheck="false" />
           </div>
 
-          <div class="drop-area" id="drop-area-source">
+          <div class="drop-area clickable" id="drop-area-source" title="Click to browse files, or drag &amp; drop files/folders">
             <div class="drop-empty" id="source-empty">
               <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="17 8 12 3 7 8"></polyline>
                 <line x1="12" y1="3" x2="12" y2="15"></line>
               </svg>
-              <p>Drag &amp; drop source <strong>Files</strong> or <strong>Folders</strong> here</p>
+              <p>Click to browse or drag &amp; drop <strong>Files</strong> / <strong>Folders</strong></p>
               <span class="hint">Supports multi-item drop &amp; automatic File vs Folder detection</span>
+              <div class="drop-browse-actions">
+                <button id="btn-drop-src-files" class="drop-browse-btn" type="button">Browse Files</button>
+                <button id="btn-drop-src-folders" class="drop-browse-btn" type="button">Browse Folders</button>
+              </div>
             </div>
             <ul class="item-list hidden" id="source-list"></ul>
           </div>
@@ -162,19 +177,22 @@
               <span class="step-badge dest">2</span>
               <span>DESTINATION</span>
             </div>
-            <button id="btn-clear-dest" class="ghost-btn" title="Clear destination">Clear</button>
+            <div class="pane-actions">
+              <button id="btn-browse-dest" class="ghost-btn" type="button" title="Browse destination folder">Browse</button>
+              <button id="btn-clear-dest" class="ghost-btn" type="button" title="Clear destination">Clear</button>
+            </div>
           </div>
 
           <div class="path-bar">
-            <input id="input-dest" type="text" placeholder="Drag &amp; drop destination folder here (e.g. D:\Backup)..." spellcheck="false" />
+            <input id="input-dest" type="text" placeholder="Click below or drag &amp; drop destination folder (e.g. D:\Backup)..." spellcheck="false" />
           </div>
 
-          <div class="drop-area" id="drop-area-dest">
+          <div class="drop-area clickable" id="drop-area-dest" title="Click to select destination folder, or drag &amp; drop">
             <div class="drop-empty" id="dest-empty">
               <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
               </svg>
-              <p>Drag &amp; drop a <strong>Destination Folder</strong> here</p>
+              <p>Click to browse or drag &amp; drop a <strong>Destination Folder</strong> here</p>
               <span class="hint">If a file is dropped, its parent directory is selected automatically</span>
             </div>
             <div class="dest-card hidden" id="dest-card">
@@ -199,6 +217,8 @@
             <div id="progress-fill" class="progress-fill"></div>
           </div>
         </div>
+
+        <button id="copy-result-badge" type="button" class="result-badge hidden" title="Click to view Output Log"></button>
 
         <div class="action-buttons">
           <button id="btn-cancel" class="btn-danger hidden">Stop</button>
@@ -235,7 +255,11 @@
               <span>DELETE QUEUE</span>
               <span id="delete-count" class="count-pill danger hidden">0 items</span>
             </div>
-            <button id="btn-clear-delete" class="ghost-btn" title="Clear delete queue">Clear Queue</button>
+            <div class="pane-actions">
+              <button id="btn-browse-del-files" class="ghost-btn" type="button" title="Browse files to delete">+ Files</button>
+              <button id="btn-browse-del-folders" class="ghost-btn" type="button" title="Browse folders to delete">+ Folders</button>
+              <button id="btn-clear-delete" class="ghost-btn" type="button" title="Clear delete queue">Clear Queue</button>
+            </div>
           </div>
 
           <div class="path-bar path-bar-row">
@@ -243,7 +267,7 @@
             <button id="btn-add-delete" class="btn-secondary" type="button">+ Add</button>
           </div>
 
-          <div class="drop-area" id="drop-area-delete">
+          <div class="drop-area clickable" id="drop-area-delete" title="Click to browse files, or drag &amp; drop files/folders">
             <div class="drop-empty" id="delete-empty">
               <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <polyline points="3 6 5 6 21 6"></polyline>
@@ -251,8 +275,12 @@
                 <line x1="10" y1="11" x2="10" y2="17"></line>
                 <line x1="14" y1="11" x2="14" y2="17"></line>
               </svg>
-              <p>Drag &amp; drop <strong>Files</strong> or <strong>Folders</strong> here to stage for deletion</p>
+              <p>Click to browse or drag &amp; drop <strong>Files</strong> / <strong>Folders</strong> to stage for deletion</p>
               <span class="hint">Safe staging: dropping does not delete immediately — review the queue, then click Apply Delete</span>
+              <div class="drop-browse-actions">
+                <button id="btn-drop-del-files" class="drop-browse-btn" type="button">Browse Files</button>
+                <button id="btn-drop-del-folders" class="drop-browse-btn" type="button">Browse Folders</button>
+              </div>
             </div>
             <ul class="item-list hidden" id="delete-list"></ul>
           </div>
@@ -270,6 +298,8 @@
             <div id="delete-progress-fill" class="progress-fill danger"></div>
           </div>
         </div>
+
+        <button id="delete-result-badge" type="button" class="result-badge hidden" title="Click to view Output Log"></button>
 
         <div class="action-buttons">
           <button id="btn-apply-delete" class="btn-danger-solid" disabled>
@@ -342,7 +372,7 @@
           <div class="about-hero-text">
             <div class="about-hero-title">
               <span>ZedCopy</span>
-              <span id="about-version-pill" class="version-pill">v0.2.1</span>
+              <span id="about-version-pill" class="version-pill">v0.2.2</span>
             </div>
             <div class="about-hero-subtitle">Portable Fast Robocopy &amp; Recursive Delete Manager</div>
           </div>
@@ -352,7 +382,7 @@
         <div class="about-card about-update-card">
           <div class="about-update-info">
             <div class="about-update-title">Application Update</div>
-            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.1 is up to date</div>
+            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.2 is up to date</div>
           </div>
           <div class="about-update-actions">
             <button id="btn-check-update" class="btn-secondary" type="button">Check App Update</button>
@@ -368,7 +398,7 @@
         <!-- Metadata Grid Card -->
         <div class="about-card about-meta-grid">
           <span class="meta-label">Version</span>
-          <span id="about-meta-version" class="meta-value mono teal">v0.2.1</span>
+          <span id="about-meta-version" class="meta-value mono teal">v0.2.2</span>
 
           <span class="meta-label">Developer</span>
           <span class="meta-value">AKZ Team</span>
@@ -402,6 +432,58 @@
           <button id="btn-open-telegram" class="btn-secondary" type="button">Contact Telegram</button>
         </div>
         <button id="btn-about-close" class="btn-primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tutorial Info Modal -->
+  <div id="tutorial-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tutorial-modal-title">
+    <div class="modal-card tutorial-modal-card">
+      <div class="modal-header about-header">
+        <div class="tutorial-title-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+          </svg>
+          <h2 id="tutorial-modal-title">ZedCopy Usage Guide</h2>
+        </div>
+        <button id="btn-tutorial-x" class="about-x-btn" type="button" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body about-body">
+        <div class="about-card tutorial-section">
+          <div class="tutorial-section-title">1. Copy Mode (Fast Robocopy)</div>
+          <ul class="tutorial-list">
+            <li><strong>Add Source Items:</strong> Drag &amp; drop files or folders into the <strong>1. SOURCE</strong> pane, click the drop area to browse files, use <span class="tutorial-kbd">+ Files</span> / <span class="tutorial-kbd">+ Folders</span>, or type a path and press <span class="tutorial-kbd">Enter</span>.</li>
+            <li><strong>Select Destination:</strong> Drag &amp; drop a target folder into <strong>2. DESTINATION</strong> (dropping a file auto-selects its parent folder), or click the drop area / <span class="tutorial-kbd">Browse</span> to pick a folder. Use <span class="tutorial-kbd">⇄</span> to swap when a single source is set.</li>
+            <li><strong>Tune Multi-Threading (<span class="tutorial-kbd">/MT</span>):</strong> Choose <span class="tutorial-kbd">Off</span> (single-thread with per-file %) or <span class="tutorial-kbd">4</span>–<span class="tutorial-kbd">128</span> threads. Tip: use <span class="tutorial-kbd">16</span>–<span class="tutorial-kbd">64</span> for SSD/NVMe transfers with many small files, and <span class="tutorial-kbd">4</span>–<span class="tutorial-kbd">8</span> for mechanical HDDs.</li>
+            <li><strong>Quick Flags:</strong> <span class="tutorial-kbd">/Z</span> enables restartable transfers, <span class="tutorial-kbd">/E</span> copies all subdirectories including empty ones, and <span class="tutorial-kbd warn">/MIR</span> mirrors source to destination (<span class="tutorial-warn">deletes extra files in destination</span>).</li>
+            <li><strong>Start &amp; Result Badge:</strong> Click <strong>Start Robocopy</strong> to track live percentage, file count, bytes, and <span class="tutorial-kbd">MB/s</span>. Once done, the status badge (<span class="tutorial-kbd">✓ SUCCESS</span>, <span class="tutorial-kbd">⚠ WARNING</span>, or <span class="tutorial-kbd">✕ ERROR</span>) appears next to the button — click it anytime to jump to the Output Log.</li>
+          </ul>
+        </div>
+
+        <div class="about-card tutorial-section">
+          <div class="tutorial-section-title">2. Delete Mode (Safe Recursive Fast Remove)</div>
+          <ul class="tutorial-list">
+            <li><strong>Stage Safely:</strong> Switch to the <strong>Delete (Fast Remove)</strong> tab. Drag &amp; drop items, click to browse, or add paths manually. Nothing is deleted on drop — items wait safely in <strong>Delete Queue</strong>.</li>
+            <li><strong>Folder Warning:</strong> Queued directories display <span class="tutorial-warn">+ all contents</span> because deletion is permanent (bypasses the Recycle Bin) and automatically clears read-only attributes. Drive roots (e.g. <span class="tutorial-kbd">C:\</span>) are blocked for safety.</li>
+            <li><strong>Apply &amp; Confirm:</strong> Review the queue, click <strong>Apply Delete</strong>, and confirm in the summary dialog to begin deletion with realtime progress.</li>
+          </ul>
+        </div>
+
+        <div class="about-card tutorial-section">
+          <div class="tutorial-section-title">3. Output Log &amp; Portable Updates</div>
+          <ul class="tutorial-list">
+            <li><strong>High-Speed Output Log:</strong> Logs are batched and capped to the latest 600 lines for smooth performance on massive transfers. Use <strong>Minimize / Expand</strong> or <strong>Clear Log</strong> anytime.</li>
+            <li><strong>Auto-Update &amp; Restart:</strong> ZedCopy automatically checks GitHub Releases on launch. Open <strong>About</strong> to run a manual <strong>Check App Update</strong> or click <strong>Update &amp; Restart</strong> to self-replace the portable executable and relaunch.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="modal-footer tutorial-footer">
+        <button id="btn-tutorial-close" class="btn-primary" type="button">Got It, Close</button>
       </div>
     </div>
   </div>

@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -53,6 +54,16 @@ pub struct CopyProgress {
     pub total_bytes: u64,
     pub speed_mbs: f64,
     pub current_file: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct RobocopyDone {
+    pub exit_code: i32,
+    pub done_files: u64,
+    pub total_files: u64,
+    pub done_bytes: u64,
+    pub error_count: u64,
+    pub cancelled: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -362,6 +373,46 @@ fn resolve_directory(path: String) -> String {
     } else {
         path
     }
+}
+
+#[tauri::command]
+async fn pick_files(window: tauri::WebviewWindow, title: Option<String>) -> Option<Vec<String>> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    dialog.pick_files().await.map(|files| {
+        files
+            .into_iter()
+            .map(|f| f.path().to_string_lossy().to_string())
+            .collect()
+    })
+}
+
+#[tauri::command]
+async fn pick_folders(window: tauri::WebviewWindow, title: Option<String>) -> Option<Vec<String>> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    dialog.pick_folders().await.map(|folders| {
+        folders
+            .into_iter()
+            .map(|f| f.path().to_string_lossy().to_string())
+            .collect()
+    })
+}
+
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow, title: Option<String>) -> Option<String> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    dialog
+        .pick_folder()
+        .await
+        .map(|f| f.path().to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -717,7 +768,17 @@ async fn start_robocopy(
         let sources_for_scan = options.sources.clone();
         let (total_files, total_bytes) = tokio::select! {
             _ = &mut rx => {
-                let _ = app_clone.emit("robocopy-done", -1);
+                let _ = app_clone.emit(
+                    "robocopy-done",
+                    RobocopyDone {
+                        exit_code: -1,
+                        done_files: 0,
+                        total_files: 0,
+                        done_bytes: 0,
+                        error_count: 0,
+                        cancelled: true,
+                    },
+                );
                 return;
             }
             res = tokio::task::spawn_blocking(move || scan_sources(&sources_for_scan, recursive)) => {
@@ -740,12 +801,37 @@ async fn start_robocopy(
 
         let start_time = Instant::now();
         let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut last_log_emit = Instant::now() - Duration::from_secs(1);
+        let mut log_batch: Vec<String> = Vec::with_capacity(128);
         let mut completed_bytes = 0u64;
         let mut completed_files = 0u64;
         let mut current_file_bytes = 0u64;
         let mut current_file_name = String::new();
+        let mut error_count = 0u64;
+        let stderr_errors = Arc::new(AtomicU64::new(0));
         let is_mt = options.mt_threads.is_some();
         let mut last_exit_code = 0;
+
+        let flush_logs = |batch: &mut Vec<String>, last_log_emit: &mut Instant| {
+            if !batch.is_empty() {
+                let _ = app_clone.emit("robocopy-log-batch", std::mem::take(batch));
+                *last_log_emit = Instant::now();
+            }
+        };
+
+        let push_log = |line: String,
+                        batch: &mut Vec<String>,
+                        last_log_emit: &mut Instant,
+                        err_count: &mut u64| {
+            if line.starts_with("ERROR ") || line.starts_with("[ERROR]") {
+                *err_count += 1;
+            }
+            batch.push(line);
+            if batch.len() >= 100 || last_log_emit.elapsed() >= Duration::from_millis(80) {
+                let _ = app_clone.emit("robocopy-log-batch", std::mem::take(batch));
+                *last_log_emit = Instant::now();
+            }
+        };
 
         let emit_progress = |force: bool,
                              last_emit: &mut Instant,
@@ -791,7 +877,12 @@ async fn start_robocopy(
         for src in &options.sources {
             let src_path = Path::new(src);
             if !src_path.exists() {
-                let _ = app_clone.emit("robocopy-log", format!("[SKIP] Path not found: {}", src));
+                push_log(
+                    format!("[SKIP] Path not found: {}", src),
+                    &mut log_batch,
+                    &mut last_log_emit,
+                    &mut error_count,
+                );
                 continue;
             }
 
@@ -844,10 +935,13 @@ async fn start_robocopy(
             args.push("/NDL".to_string());
             args.push("/NJH".to_string());
 
-            let _ = app_clone.emit(
-                "robocopy-log",
+            push_log(
                 format!("> robocopy {}", args.join(" ")),
+                &mut log_batch,
+                &mut last_log_emit,
+                &mut error_count,
             );
+            flush_logs(&mut log_batch, &mut last_log_emit);
 
             let mut cmd = Command::new("robocopy");
             cmd.args(&args)
@@ -859,6 +953,36 @@ async fn start_robocopy(
 
             match cmd.spawn() {
                 Ok(mut child) => {
+                    let stderr_handle = child.stderr.take().map(|stderr| {
+                        let app_err = app_clone.clone();
+                        let err_counter = Arc::clone(&stderr_errors);
+                        tokio::spawn(async move {
+                            let mut reader = BufReader::new(stderr).lines();
+                            let mut batch: Vec<String> = Vec::new();
+                            let mut last_flush = Instant::now();
+                            while let Ok(Some(line)) = reader.next_line().await {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                err_counter.fetch_add(1, Ordering::Relaxed);
+                                batch.push(format!("[STDERR] {}", trimmed));
+                                if batch.len() >= 50
+                                    || last_flush.elapsed() >= Duration::from_millis(80)
+                                {
+                                    let _ = app_err.emit(
+                                        "robocopy-log-batch",
+                                        std::mem::take(&mut batch),
+                                    );
+                                    last_flush = Instant::now();
+                                }
+                            }
+                            if !batch.is_empty() {
+                                let _ = app_err.emit("robocopy-log-batch", batch);
+                            }
+                        })
+                    });
+
                     if let Some(mut stdout) = child.stdout.take() {
                         let mut buf = [0u8; 4096];
                         let mut pending: Vec<u8> = Vec::new();
@@ -867,7 +991,21 @@ async fn start_robocopy(
                             tokio::select! {
                                 _ = &mut rx => {
                                     let _ = child.kill().await;
-                                    let _ = app_clone.emit("robocopy-done", -1);
+                                    flush_logs(&mut log_batch, &mut last_log_emit);
+                                    if let Some(handle) = stderr_handle {
+                                        handle.abort();
+                                    }
+                                    let _ = app_clone.emit(
+                                        "robocopy-done",
+                                        RobocopyDone {
+                                            exit_code: -1,
+                                            done_files: completed_files,
+                                            total_files,
+                                            done_bytes: completed_bytes,
+                                            error_count: error_count + stderr_errors.load(Ordering::Relaxed),
+                                            cancelled: true,
+                                        },
+                                    );
                                     return;
                                 }
                                 read_res = stdout.read(&mut buf) => {
@@ -877,9 +1015,15 @@ async fn start_robocopy(
                                                 let text = String::from_utf8_lossy(&pending);
                                                 let trimmed = text.trim();
                                                 if !trimmed.is_empty() && !trimmed.ends_with('%') {
-                                                    let _ = app_clone.emit("robocopy-log", trimmed.to_string());
+                                                    push_log(
+                                                        trimmed.to_string(),
+                                                        &mut log_batch,
+                                                        &mut last_log_emit,
+                                                        &mut error_count,
+                                                    );
                                                 }
                                             }
+                                            flush_logs(&mut log_batch, &mut last_log_emit);
                                             break;
                                         }
                                         Ok(n) => {
@@ -918,7 +1062,12 @@ async fn start_robocopy(
                                                         }
                                                     }
 
-                                                    let _ = app_clone.emit("robocopy-log", trimmed.to_string());
+                                                    push_log(
+                                                        trimmed.to_string(),
+                                                        &mut log_batch,
+                                                        &mut last_log_emit,
+                                                        &mut error_count,
+                                                    );
 
                                                     if let Some((has_100, bytes, name)) = parse_robocopy_file_line(trimmed) {
                                                         current_file_name = name;
@@ -947,12 +1096,22 @@ async fn start_robocopy(
                                             if start > 0 {
                                                 pending.drain(..start);
                                             }
+                                            if last_log_emit.elapsed() >= Duration::from_millis(80) {
+                                                flush_logs(&mut log_batch, &mut last_log_emit);
+                                            }
                                         }
-                                        Err(_) => break,
+                                        Err(_) => {
+                                            flush_logs(&mut log_batch, &mut last_log_emit);
+                                            break;
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.await;
                     }
 
                     if current_file_bytes > 0 {
@@ -965,15 +1124,23 @@ async fn start_robocopy(
                     }
                 }
                 Err(e) => {
-                    let _ = app_clone.emit("robocopy-log", format!("[ERROR] Failed to launch robocopy: {}", e));
+                    push_log(
+                        format!("[ERROR] Failed to launch robocopy: {}", e),
+                        &mut log_batch,
+                        &mut last_log_emit,
+                        &mut error_count,
+                    );
                     last_exit_code = 16;
                 }
             }
         }
 
+        flush_logs(&mut log_batch, &mut last_log_emit);
+        let total_errors = error_count + stderr_errors.load(Ordering::Relaxed);
+        let final_bytes = total_bytes.max(completed_bytes);
+
         if (0..=7).contains(&last_exit_code) {
             let elapsed = start_time.elapsed().as_secs_f64().max(0.05);
-            let final_bytes = total_bytes.max(completed_bytes);
             let speed_mbs = (final_bytes as f64) / (1024.0 * 1024.0) / elapsed;
             let _ = app_clone.emit(
                 "robocopy-progress",
@@ -989,7 +1156,21 @@ async fn start_robocopy(
             );
         }
 
-        let _ = app_clone.emit("robocopy-done", last_exit_code);
+        let _ = app_clone.emit(
+            "robocopy-done",
+            RobocopyDone {
+                exit_code: last_exit_code,
+                done_files: if (0..=7).contains(&last_exit_code) {
+                    total_files.max(completed_files)
+                } else {
+                    completed_files
+                },
+                total_files,
+                done_bytes: completed_bytes,
+                error_count: total_errors,
+                cancelled: false,
+            },
+        );
     });
 
     Ok(())
@@ -1012,6 +1193,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             resolve_directory,
+            pick_files,
+            pick_folders,
+            pick_folder,
             inspect_paths,
             start_robocopy,
             cancel_robocopy,

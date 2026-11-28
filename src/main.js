@@ -39,6 +39,9 @@ const statusText = document.getElementById('status-text');
 const copyPercentText = document.getElementById('copy-percent-text');
 const speedText = document.getElementById('speed-text');
 const progressFill = document.getElementById('progress-fill');
+const copyResultBadge = document.getElementById('copy-result-badge');
+const dropAreaSource = document.getElementById('drop-area-source');
+const dropAreaDest = document.getElementById('drop-area-dest');
 
 // DOM Elements — Delete Mode
 const paneDelete = document.getElementById('pane-delete');
@@ -50,7 +53,9 @@ const deleteCount = document.getElementById('delete-count');
 const deleteStatusText = document.getElementById('delete-status-text');
 const deletePercentText = document.getElementById('delete-percent-text');
 const deleteProgressFill = document.getElementById('delete-progress-fill');
+const deleteResultBadge = document.getElementById('delete-result-badge');
 const btnApplyDelete = document.getElementById('btn-apply-delete');
+const dropAreaDelete = document.getElementById('drop-area-delete');
 
 // DOM Elements — Confirmation Modal & Terminal
 const deleteConfirmModal = document.getElementById('delete-confirm-modal');
@@ -62,7 +67,11 @@ const terminalDrawer = document.getElementById('terminal-drawer');
 const btnToggleLog = document.getElementById('btn-toggle-log');
 const logOutput = document.getElementById('log-output');
 
-// DOM Elements — About & Auto Update
+// DOM Elements — About, Tutorial & Auto Update
+const btnTutorial = document.getElementById('btn-tutorial');
+const tutorialModal = document.getElementById('tutorial-modal');
+const btnTutorialX = document.getElementById('btn-tutorial-x');
+const btnTutorialClose = document.getElementById('btn-tutorial-close');
 const btnAbout = document.getElementById('btn-about');
 const aboutUpdateDot = document.getElementById('about-update-dot');
 const updateBanner = document.getElementById('update-banner');
@@ -175,19 +184,93 @@ inputMtCustom.addEventListener('input', () => {
   }
 });
 
-// Log & Terminal Controls
-function appendLog(line) {
-  logOutput.textContent += line + '\n';
-  logOutput.scrollTop = logOutput.scrollHeight;
+// Log & Terminal Controls (Ring-Buffer + Batched Render)
+const MAX_LOG_LINES = 600;
+let logLines = [];
+let droppedLogLines = 0;
+let logRenderScheduled = false;
+let lastLogRenderAt = 0;
+
+function flushLogToDom(forceScroll = false) {
+  logRenderScheduled = false;
+  lastLogRenderAt = performance.now();
+
+  if (terminalDrawer.classList.contains('collapsed')) {
+    return;
+  }
+
+  const wasAtBottom =
+    forceScroll ||
+    logOutput.scrollHeight - logOutput.scrollTop - logOutput.clientHeight < 24;
+
+  const prefix =
+    droppedLogLines > 0
+      ? `[... ${droppedLogLines.toLocaleString()} earlier lines trimmed for performance ...]\n`
+      : '';
+
+  logOutput.textContent =
+    prefix + (logLines.length > 0 ? logLines.join('\n') + '\n' : '');
+
+  if (wasAtBottom) {
+    logOutput.scrollTop = logOutput.scrollHeight;
+  }
 }
 
-document.getElementById('btn-clear-log').addEventListener('click', () => {
+function scheduleLogRender() {
+  if (terminalDrawer.classList.contains('collapsed') || logRenderScheduled) {
+    return;
+  }
+  logRenderScheduled = true;
+  const elapsed = performance.now() - lastLogRenderAt;
+  const delay = elapsed >= 50 ? 0 : 50 - elapsed;
+
+  setTimeout(() => {
+    requestAnimationFrame(() => flushLogToDom(false));
+  }, delay);
+}
+
+function appendLogs(lines) {
+  if (!lines || lines.length === 0) return;
+
+  for (let i = 0; i < lines.length; i++) {
+    logLines.push(lines[i]);
+  }
+
+  if (logLines.length > MAX_LOG_LINES) {
+    const excess = logLines.length - MAX_LOG_LINES;
+    logLines.splice(0, excess);
+    droppedLogLines += excess;
+  }
+
+  scheduleLogRender();
+}
+
+function appendLog(line) {
+  appendLogs([line]);
+}
+
+function clearLogs() {
+  logLines = [];
+  droppedLogLines = 0;
   logOutput.textContent = '';
-});
+}
+
+function expandAndScrollLog() {
+  if (terminalDrawer.classList.contains('collapsed')) {
+    terminalDrawer.classList.remove('collapsed');
+    btnToggleLog.textContent = 'Minimize';
+  }
+  flushLogToDom(true);
+}
+
+document.getElementById('btn-clear-log').addEventListener('click', clearLogs);
 
 btnToggleLog.addEventListener('click', () => {
   const collapsed = terminalDrawer.classList.toggle('collapsed');
   btnToggleLog.textContent = collapsed ? 'Expand' : 'Minimize';
+  if (!collapsed) {
+    flushLogToDom(true);
+  }
 });
 
 // Helper: create item row safely without innerHTML XSS
@@ -226,7 +309,10 @@ function createQueueItemElement(item, index, onRemove, isDeleteMode = false) {
   removeBtn.className = 'item-remove';
   removeBtn.title = 'Remove from list';
   removeBtn.textContent = '✕';
-  removeBtn.addEventListener('click', () => onRemove(index));
+  removeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onRemove(index);
+  });
 
   li.appendChild(main);
   li.appendChild(removeBtn);
@@ -329,6 +415,81 @@ document.getElementById('btn-swap').addEventListener('click', async () => {
     setDestination(resolvedDest);
   }
 });
+
+// Click-to-Browse Native Pickers
+async function browseSourceFiles() {
+  const paths = await invoke('pick_files', { title: 'Select Source Files' });
+  if (paths && paths.length > 0) {
+    await addSourcePaths(paths);
+  }
+}
+
+async function browseSourceFolders() {
+  const paths = await invoke('pick_folders', { title: 'Select Source Folders' });
+  if (paths && paths.length > 0) {
+    await addSourcePaths(paths);
+  }
+}
+
+async function browseDestFolder() {
+  const path = await invoke('pick_folder', { title: 'Select Destination Folder' });
+  if (path) {
+    setDestination(path);
+  }
+}
+
+async function browseDeleteFiles() {
+  const paths = await invoke('pick_files', { title: 'Select Files to Delete' });
+  if (paths && paths.length > 0) {
+    await addDeletePaths(paths);
+  }
+}
+
+async function browseDeleteFolders() {
+  const paths = await invoke('pick_folders', { title: 'Select Folders to Delete' });
+  if (paths && paths.length > 0) {
+    await addDeletePaths(paths);
+  }
+}
+
+document.getElementById('btn-browse-src-files').addEventListener('click', browseSourceFiles);
+document.getElementById('btn-browse-src-folders').addEventListener('click', browseSourceFolders);
+document.getElementById('btn-drop-src-files').addEventListener('click', (e) => {
+  e.stopPropagation();
+  browseSourceFiles();
+});
+document.getElementById('btn-drop-src-folders').addEventListener('click', (e) => {
+  e.stopPropagation();
+  browseSourceFolders();
+});
+dropAreaSource.addEventListener('click', (e) => {
+  if (e.target.closest('li') || e.target.closest('button')) return;
+  browseSourceFiles();
+});
+
+document.getElementById('btn-browse-dest').addEventListener('click', browseDestFolder);
+dropAreaDest.addEventListener('click', (e) => {
+  if (e.target.closest('button')) return;
+  browseDestFolder();
+});
+
+document.getElementById('btn-browse-del-files').addEventListener('click', browseDeleteFiles);
+document.getElementById('btn-browse-del-folders').addEventListener('click', browseDeleteFolders);
+document.getElementById('btn-drop-del-files').addEventListener('click', (e) => {
+  e.stopPropagation();
+  browseDeleteFiles();
+});
+document.getElementById('btn-drop-del-folders').addEventListener('click', (e) => {
+  e.stopPropagation();
+  browseDeleteFolders();
+});
+dropAreaDelete.addEventListener('click', (e) => {
+  if (e.target.closest('li') || e.target.closest('button')) return;
+  browseDeleteFiles();
+});
+
+copyResultBadge.addEventListener('click', expandAndScrollLog);
+deleteResultBadge.addEventListener('click', expandAndScrollLog);
 
 // Delete Queue Management
 async function addDeletePaths(paths) {
@@ -450,9 +611,29 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!deleteConfirmModal.classList.contains('hidden')) {
       closeDeleteModal();
+    } else if (!tutorialModal.classList.contains('hidden')) {
+      closeTutorialModal();
     } else if (!aboutModal.classList.contains('hidden')) {
       closeAboutModal();
     }
+  }
+});
+
+// Tutorial Modal
+function openTutorialModal() {
+  tutorialModal.classList.remove('hidden');
+}
+
+function closeTutorialModal() {
+  tutorialModal.classList.add('hidden');
+}
+
+btnTutorial.addEventListener('click', openTutorialModal);
+btnTutorialX.addEventListener('click', closeTutorialModal);
+btnTutorialClose.addEventListener('click', closeTutorialModal);
+tutorialModal.addEventListener('click', (e) => {
+  if (e.target === tutorialModal) {
+    closeTutorialModal();
   }
 });
 
@@ -599,6 +780,8 @@ btnConfirmExecute.addEventListener('click', async () => {
 
   isDeleting = true;
   btnApplyDelete.disabled = true;
+  deleteResultBadge.className = 'result-badge hidden';
+  deleteResultBadge.textContent = '';
   deletePercentText.textContent = '0%';
   deleteProgressFill.style.width = '';
   deleteProgressFill.classList.add('indeterminate');
@@ -686,12 +869,15 @@ btnStart.addEventListener('click', async () => {
   isRunning = true;
   btnStart.disabled = true;
   btnCancel.classList.remove('hidden');
+  copyResultBadge.className = 'result-badge hidden';
+  copyResultBadge.textContent = '';
+  progressFill.classList.remove('success', 'warn', 'danger');
   copyPercentText.textContent = '0%';
   speedText.textContent = '0.0 MB/s';
   progressFill.style.width = '';
   progressFill.classList.add('indeterminate');
   statusText.textContent = 'Calculating total files & size...';
-  logOutput.textContent = '';
+  clearLogs();
 
   const options = {
     sources: sourceItems.map((item) => item.path),
@@ -706,7 +892,8 @@ btnStart.addEventListener('click', async () => {
     await invoke('start_robocopy', { options });
   } catch (err) {
     appendLog(`[ERROR] ${err}`);
-    resetRunState('Failed to launch Robocopy.', false);
+    setCopyResultBadge('error', '✕ ERROR', `Failed to launch Robocopy: ${err}`);
+    resetRunState('Failed to launch Robocopy.', 'error');
   }
 });
 
@@ -715,14 +902,33 @@ btnCancel.addEventListener('click', async () => {
   appendLog('[SYSTEM] Process cancelled by user.');
 });
 
-function resetRunState(message, success = true) {
+function setCopyResultBadge(variant, label, tooltip) {
+  copyResultBadge.className = `result-badge ${variant}`;
+  copyResultBadge.textContent = label;
+  copyResultBadge.title = `${tooltip} (Click to view Output Log)`;
+}
+
+function setDeleteResultBadge(variant, label, tooltip) {
+  deleteResultBadge.className = `result-badge ${variant}`;
+  deleteResultBadge.textContent = label;
+  deleteResultBadge.title = `${tooltip} (Click to view Output Log)`;
+}
+
+function resetRunState(message, outcome = 'success') {
   isRunning = false;
   btnStart.disabled = false;
   btnCancel.classList.add('hidden');
-  progressFill.classList.remove('indeterminate');
-  if (success) {
+  progressFill.classList.remove('indeterminate', 'success', 'warn', 'danger');
+  if (outcome === 'success') {
+    progressFill.classList.add('success');
     progressFill.style.width = '100%';
     copyPercentText.textContent = '100%';
+  } else if (outcome === 'warn') {
+    progressFill.classList.add('warn');
+    progressFill.style.width = '100%';
+    copyPercentText.textContent = '100%';
+  } else if (outcome === 'error') {
+    progressFill.classList.add('danger');
   }
   statusText.textContent = message;
 }
@@ -744,25 +950,58 @@ listen('robocopy-progress', (event) => {
   statusText.textContent = `Copying (${filePart}${sizePart})${currentPart}`;
 });
 
+function checkSummarySpeed(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const speedMatch = lines[i].match(/([0-9.,]+)\s*MegaBytes\/min/i);
+    if (speedMatch) {
+      const mbMin = parseFloat(speedMatch[1].replace(/,/g, ''));
+      if (!Number.isNaN(mbMin)) {
+        speedText.textContent = `${(mbMin / 60).toFixed(1)} MB/s`;
+        break;
+      }
+    }
+  }
+}
+
+listen('robocopy-log-batch', (event) => {
+  const lines = event.payload;
+  if (!Array.isArray(lines) || lines.length === 0) return;
+  appendLogs(lines);
+  checkSummarySpeed(lines);
+});
+
 listen('robocopy-log', (event) => {
   const line = event.payload;
   appendLog(line);
-
-  const speedMatch = line.match(/([0-9.,]+)\s*MegaBytes\/min/i);
-  if (speedMatch) {
-    const mbMin = parseFloat(speedMatch[1].replace(/,/g, ''));
-    if (!Number.isNaN(mbMin)) {
-      speedText.textContent = `${(mbMin / 60).toFixed(1)} MB/s`;
-    }
-  }
+  checkSummarySpeed([line]);
 });
 
 listen('robocopy-done', (event) => {
-  const code = event.payload;
-  if (code >= 0 && code <= 7) {
-    resetRunState(`Completed (Exit Code: ${code})`, true);
+  const res = typeof event.payload === 'number'
+    ? { exit_code: event.payload, done_files: 0, total_files: 0, error_count: 0, cancelled: event.payload < 0 }
+    : event.payload;
+
+  const code = res.exit_code;
+  const errCount = res.error_count || 0;
+
+  if (res.cancelled || code < 0) {
+    setCopyResultBadge('stopped', '■ STOPPED', 'Copy operation cancelled by user');
+    resetRunState('Cancelled by user.', 'stopped');
+    return;
+  }
+
+  if (code >= 0 && code <= 3 && errCount === 0) {
+    const detail = code === 0 ? 'Already in sync' : `${pluralize(res.done_files, 'file')} copied`;
+    setCopyResultBadge('success', '✓ SUCCESS', `Exit Code ${code} — ${detail}`);
+    resetRunState(`Completed — ${detail} (Exit Code: ${code})`, 'success');
+  } else if (code >= 0 && code <= 7) {
+    const errText = errCount > 0 ? ` (${pluralize(errCount, 'error')})` : '';
+    setCopyResultBadge('warn', `⚠ WARNING${errText}`, `Exit Code ${code}${errText}`);
+    resetRunState(`Completed with warnings (Exit Code: ${code}${errText})`, 'warn');
   } else {
-    resetRunState(`Completed with warnings/errors (Exit Code: ${code})`, false);
+    const errText = errCount > 0 ? `${pluralize(errCount, 'error')}` : `Code ${code}`;
+    setCopyResultBadge('error', `✕ ERROR (${errText})`, `Robocopy failed with Exit Code ${code}`);
+    resetRunState(`Failed with errors (Exit Code: ${code})`, 'error');
   }
 });
 
@@ -798,8 +1037,13 @@ listen('delete-done', (event) => {
   const okCount = (summary.deleted_paths || []).length;
   const errCount = (summary.failed_paths || []).length;
   if (errCount === 0) {
+    setDeleteResultBadge('success', `✓ DELETED (${okCount})`, `${pluralize(okCount, 'item')} permanently deleted`);
     deleteStatusText.textContent = `Done: ${pluralize(okCount, 'item')} permanently deleted.`;
+  } else if (okCount > 0) {
+    setDeleteResultBadge('warn', `⚠ PARTIAL (${errCount} err)`, `${okCount} deleted, ${errCount} failed`);
+    deleteStatusText.textContent = `Done: ${okCount} deleted, ${errCount} failed (check Output Log).`;
   } else {
+    setDeleteResultBadge('error', `✕ FAILED (${errCount})`, `All ${errCount} items failed to delete`);
     deleteStatusText.textContent = `Done: ${okCount} deleted, ${errCount} failed (check Output Log).`;
   }
 });
