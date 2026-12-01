@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ZedCopy — Fast Robocopy &amp; Delete</title>
+  <style>html, body { background: #1e2025; margin: 0; }</style>
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
@@ -129,6 +130,20 @@
             <input type="checkbox" id="flag-mir" />
             <span>/MIR</span>
           </label>
+        </div>
+
+        <div class="divider-v"></div>
+
+        <div class="option-group">
+          <span class="option-label">CONFLICT</span>
+          <select id="select-conflict-mode" class="conflict-select" title="How ZedCopy handles duplicate files that already exist in destination">
+            <option value="ask" selected>Ask (Windows Default)</option>
+            <option value="overwrite">Replace All</option>
+            <option value="skip">Skip Existing</option>
+            <option value="newer">Replace If Newer</option>
+            <option value="smart">Smart Sync (Robocopy)</option>
+          </select>
+          <button id="btn-conflict-help" type="button" class="conflict-help-btn" title="Compare conflict modes &amp; Robocopy behavior">?</button>
         </div>
       </div>
 
@@ -299,7 +314,10 @@
         <div class="progress-wrapper">
           <div class="progress-meta">
             <span id="delete-status-text">Ready — Drop files or folders into the delete queue</span>
-            <span id="delete-percent-text" class="mono">0%</span>
+            <div class="progress-stats mono">
+              <span id="delete-percent-text">0%</span>
+              <span id="delete-speed-text">0 items/s</span>
+            </div>
           </div>
           <div class="progress-track">
             <div id="delete-progress-fill" class="progress-fill danger"></div>
@@ -320,16 +338,31 @@
       </section>
     </div>
 
-    <!-- Zed-style Terminal Log Drawer (Shared) -->
+    <!-- Zed-style Bottom Drawer (Speed Graph + Output Log) -->
     <footer id="terminal-drawer" class="terminal-drawer">
       <div class="terminal-header">
-        <span>OUTPUT LOG</span>
+        <div class="drawer-tabs" role="tablist" aria-label="Bottom Panel">
+          <button id="tab-drawer-speed" class="drawer-tab active" type="button" role="tab" aria-selected="true">SPEED GRAPH</button>
+          <button id="tab-drawer-log" class="drawer-tab" type="button" role="tab" aria-selected="false">OUTPUT LOG</button>
+        </div>
         <div class="terminal-actions">
-          <button id="btn-toggle-log" class="ghost-btn" title="Collapse or expand Output Log">Minimize</button>
+          <button id="btn-toggle-log" class="ghost-btn" title="Collapse or expand bottom panel">Minimize</button>
           <button id="btn-clear-log" class="ghost-btn">Clear Log</button>
         </div>
       </div>
-      <pre id="log-output" class="log-output"></pre>
+
+      <div id="speed-panel" class="speed-panel">
+        <div class="speed-stats-bar mono">
+          <span class="speed-stat">Speed: <strong id="chart-speed-current">0.0 MB/s</strong></span>
+          <span class="speed-stat">Average: <strong id="chart-speed-avg">0.0 MB/s</strong></span>
+          <span class="speed-stat">Peak: <strong id="chart-speed-peak">0.0 MB/s</strong></span>
+        </div>
+        <div class="speed-canvas-wrap">
+          <canvas id="speed-chart-canvas"></canvas>
+        </div>
+      </div>
+
+      <pre id="log-output" class="log-output hidden"></pre>
     </footer>
   </div>
 
@@ -379,7 +412,7 @@
           <div class="about-hero-text">
             <div class="about-hero-title">
               <span>ZedCopy</span>
-              <span id="about-version-pill" class="version-pill">v0.2.3</span>
+              <span id="about-version-pill" class="version-pill">v0.2.4</span>
             </div>
             <div class="about-hero-subtitle">Portable Fast Robocopy &amp; Recursive Delete Manager</div>
           </div>
@@ -389,7 +422,7 @@
         <div class="about-card about-update-card">
           <div class="about-update-info">
             <div class="about-update-title">Application Update</div>
-            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.3 is up to date</div>
+            <div id="about-update-status" class="about-update-status mono">ZedCopy v0.2.4 is up to date</div>
           </div>
           <div class="about-update-actions">
             <button id="btn-check-update" class="btn-secondary" type="button">Check App Update</button>
@@ -405,7 +438,7 @@
         <!-- Metadata Grid Card -->
         <div class="about-card about-meta-grid">
           <span class="meta-label">Version</span>
-          <span id="about-meta-version" class="meta-value mono teal">v0.2.3</span>
+          <span id="about-meta-version" class="meta-value mono teal">v0.2.4</span>
 
           <span class="meta-label">Developer</span>
           <span class="meta-value">AKZ Team</span>
@@ -467,6 +500,7 @@
             <li><strong>Select Destination:</strong> Drag &amp; drop a target folder into <strong>2. DESTINATION</strong> (dropping a file auto-selects its parent folder), or click the drop area / <span class="tutorial-kbd">Browse</span> to pick a folder. Use <span class="tutorial-kbd">⇄</span> to swap when a single source is set.</li>
             <li><strong>Tune Multi-Threading (<span class="tutorial-kbd">/MT</span>):</strong> Choose <span class="tutorial-kbd">Off</span> (single-thread with per-file %) or <span class="tutorial-kbd">4</span>–<span class="tutorial-kbd">128</span> threads. Tip: use <span class="tutorial-kbd">16</span>–<span class="tutorial-kbd">64</span> for SSD/NVMe transfers with many small files, and <span class="tutorial-kbd">4</span>–<span class="tutorial-kbd">8</span> for mechanical HDDs.</li>
             <li><strong>Quick Flags:</strong> <span class="tutorial-kbd">/Z</span> enables restartable transfers, <span class="tutorial-kbd">/E</span> copies all subdirectories including empty ones, and <span class="tutorial-kbd warn">/MIR</span> mirrors source to destination (<span class="tutorial-warn">deletes extra files in destination</span>).</li>
+            <li><strong>Conflict Control (<span class="tutorial-kbd">Ask</span> Default):</strong> Choose how duplicate files are handled. By default, ZedCopy checks destination first and opens a Windows-style comparison dialog showing file sizes and timestamps. Click <span class="tutorial-kbd">?</span> next to <strong>CONFLICT</strong> to compare every mode.</li>
             <li><strong>Start &amp; Result Badge:</strong> Click <strong>Start Robocopy</strong> to track live percentage, file count, bytes, and <span class="tutorial-kbd">MB/s</span>. Once done, the status badge (<span class="tutorial-kbd">✓ SUCCESS</span>, <span class="tutorial-kbd">⚠ WARNING</span>, or <span class="tutorial-kbd">✕ ERROR</span>) appears next to the button — click it anytime to jump to the Output Log.</li>
           </ul>
         </div>
@@ -519,6 +553,9 @@
 
     <div class="mini-body">
       <div id="mini-route-text" class="mini-route mono">Preparing transfer...</div>
+      <div class="mini-chart-wrap">
+        <canvas id="mini-speed-canvas"></canvas>
+      </div>
       <div class="progress-meta">
         <span id="mini-status-text">Reading clipboard...</span>
         <div class="progress-stats mono">
@@ -543,6 +580,65 @@
         <button id="btn-mini-stop" class="btn-danger hidden" type="button">Stop</button>
         <button id="btn-mini-retry" class="btn-primary hidden" type="button">Start</button>
         <button id="btn-mini-done" class="btn-secondary hidden" type="button">Close</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Mini Delete Mode Shell (Compact Popup for Explorer Delete) -->
+  <div id="mini-delete-shell" class="mini-shell hidden">
+    <header class="mini-titlebar" data-tauri-drag-region>
+      <div class="mini-brand danger" data-tauri-drag-region>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="3 6 5 6 21 6"></polyline>
+          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+        </svg>
+        <span class="app-name">ZedCopy</span>
+        <span class="app-tag danger-tag">FAST DELETE</span>
+      </div>
+      <div class="mini-win-actions">
+        <button id="btn-mini-del-expand" class="ghost-btn" type="button" title="Switch to Full UI">Full UI</button>
+        <button id="mini-del-win-min" class="win-btn" type="button" title="Minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="5.5" width="8" height="1" fill="currentColor"/></svg>
+        </button>
+        <button id="mini-del-win-close" class="win-btn close" type="button" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="mini-body">
+      <div class="mini-del-target">
+        <span id="mini-del-target-badge" class="item-badge dir-danger">FOLDER</span>
+        <span id="mini-del-target-path" class="item-path mono"></span>
+        <span id="mini-del-target-warn" class="item-warn hidden">+ all contents</span>
+      </div>
+      <div class="mini-del-warning">Permanent deletion (bypasses Recycle Bin). Click Apply Delete to confirm.</div>
+      <div class="mini-chart-wrap">
+        <canvas id="mini-del-speed-canvas"></canvas>
+      </div>
+      <div class="progress-meta">
+        <span id="mini-del-status-text">Ready to delete permanently</span>
+        <div class="progress-stats mono">
+          <span id="mini-del-percent-text">0%</span>
+        </div>
+      </div>
+      <div class="progress-track mini-track">
+        <div id="mini-del-progress-fill" class="progress-fill danger"></div>
+      </div>
+    </div>
+
+    <footer class="mini-footer">
+      <div class="mini-footer-left">
+        <button id="mini-del-result-badge" type="button" class="result-badge hidden" title="Click to open Full UI &amp; Output Log"></button>
+        <label class="mini-autoclose-wrap" title="Close Mini Delete automatically 1.5s after completion">
+          <input id="chk-mini-del-autoclose" type="checkbox" />
+          <span>Auto-close on success</span>
+        </label>
+      </div>
+      <div class="mini-footer-actions">
+        <button id="btn-mini-del-cancel" class="btn-secondary" type="button">Cancel</button>
+        <button id="btn-mini-del-apply" class="btn-danger-solid" type="button">Apply Delete</button>
+        <button id="btn-mini-del-done" class="btn-secondary hidden" type="button">Close</button>
       </div>
     </footer>
   </div>
@@ -577,8 +673,8 @@
 
         <label class="about-card ctx-toggle-card">
           <div class="ctx-toggle-info">
-            <div class="ctx-toggle-title">Delete with ZedCopy</div>
-            <div class="ctx-toggle-desc">Right-click any file or folder in Explorer to stage it into the <strong>Delete Queue</strong> (always requires confirmation before deleting).</div>
+            <div class="ctx-toggle-title">Delete with ZedCopy <span class="app-tag danger-tag">MINI MODE</span></div>
+            <div class="ctx-toggle-desc">Right-click any file or folder in Explorer to launch a compact <strong>Mini Delete</strong> popup and confirm permanent removal.</div>
           </div>
           <input id="chk-ctx-delete" class="ctx-checkbox" type="checkbox" />
         </label>
@@ -593,6 +689,165 @@
       <div class="modal-footer tutorial-footer">
         <button id="btn-ctx-close" class="btn-secondary" type="button">Close</button>
         <button id="btn-ctx-save" class="btn-primary" type="button">Apply Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Conflict Resolution & File Comparison Modal (Windows Style) -->
+  <div id="conflict-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="conflict-modal-title">
+    <div class="modal-card conflict-modal-card">
+      <div class="modal-header about-header">
+        <div class="tutorial-title-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <h2 id="conflict-modal-title">Replace or Skip Files</h2>
+        </div>
+        <button id="btn-conflict-x" class="about-x-btn" type="button" title="Cancel">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body conflict-body">
+        <div id="conflict-summary" class="conflict-summary">The destination already has files with the same names.</div>
+        <div id="conflict-stats" class="conflict-stats"></div>
+        <div id="conflict-mir-warning" class="conflict-mir-warning hidden">
+          Mirror (<strong>/MIR</strong>) is active: extra files in destination that do not exist in source will still be removed.
+        </div>
+
+        <div class="conflict-compare-box">
+          <div class="conflict-compare-head">
+            <span>CONFLICTING FILES — SOURCE VS DESTINATION</span>
+            <span id="conflict-sample-count" class="mono"></span>
+          </div>
+          <ul id="conflict-list" class="conflict-list"></ul>
+          <div id="conflict-more-note" class="conflict-more-note hidden"></div>
+        </div>
+
+        <div class="conflict-actions-grid">
+          <button type="button" class="conflict-choice-btn primary" data-conflict-action="overwrite">
+            <div class="choice-top">
+              <span class="choice-title">Replace files in destination</span>
+              <span class="choice-tag">/IS /IT</span>
+            </div>
+            <div class="choice-desc">Overwrite all matching files (same as Windows Replace)</div>
+          </button>
+
+          <button type="button" class="conflict-choice-btn" data-conflict-action="skip">
+            <div class="choice-top">
+              <span class="choice-title">Skip existing files</span>
+              <span class="choice-tag">/XC /XN /XO</span>
+            </div>
+            <div class="choice-desc">Keep destination files untouched; copy only new files</div>
+          </button>
+
+          <button type="button" class="conflict-choice-btn" data-conflict-action="newer">
+            <div class="choice-top">
+              <span class="choice-title">Replace only older files</span>
+              <span class="choice-tag">/XO</span>
+            </div>
+            <div class="choice-desc">Overwrite only when source file is newer than destination</div>
+          </button>
+
+          <button type="button" class="conflict-choice-btn" data-conflict-action="smart">
+            <div class="choice-top">
+              <span class="choice-title">Smart Sync (Robocopy)</span>
+              <span class="choice-tag">Default</span>
+            </div>
+            <div class="choice-desc">Skip exact matches; replace any modified files</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-footer conflict-footer">
+        <span class="conflict-hint">Folders with matching names are merged automatically.</span>
+        <button id="btn-conflict-cancel" class="btn-secondary" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Conflict Mode Comparison Help Modal -->
+  <div id="conflict-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="conflict-help-title">
+    <div class="modal-card conflict-help-card">
+      <div class="modal-header about-header">
+        <div class="tutorial-title-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <h2 id="conflict-help-title">Conflict Mode Comparison Guide</h2>
+        </div>
+        <button id="btn-conflict-help-x" class="about-x-btn" type="button" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body about-body">
+        <div class="about-card about-desc-card">
+          Not familiar with Robocopy? Here is how each <strong>CONFLICT</strong> setting behaves when destination already contains a file with the same name:
+        </div>
+
+        <div class="conflict-table-wrap">
+          <table class="conflict-table">
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Identical File</th>
+                <th>Source Newer</th>
+                <th>Dest Newer</th>
+                <th>Flags</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Ask (Windows Default)</strong></td>
+                <td><span class="tbadge ask">Ask</span></td>
+                <td><span class="tbadge ask">Ask</span></td>
+                <td><span class="tbadge ask">Ask</span></td>
+                <td class="mono">Pre-scan</td>
+              </tr>
+              <tr>
+                <td><strong>Replace All</strong></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td class="mono">/IS /IT</td>
+              </tr>
+              <tr>
+                <td><strong>Skip Existing</strong></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td class="mono">/XC /XN /XO</td>
+              </tr>
+              <tr>
+                <td><strong>Replace If Newer</strong></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td class="mono">/XO</td>
+              </tr>
+              <tr>
+                <td><strong>Smart Sync (Robocopy)</strong></td>
+                <td><span class="tbadge skip">Skip</span></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td><span class="tbadge over">Overwrite</span></td>
+                <td class="mono">Default</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="about-card about-desc-card">
+          <strong>What about duplicate folders?</strong><br />
+          Matching folders are <strong>merged</strong> safely (unlike replacing the whole folder) — only individual conflicting files inside are affected, unless <strong>/MIR</strong> (Mirror) is explicitly enabled.
+        </div>
+      </div>
+
+      <div class="modal-footer tutorial-footer">
+        <button id="btn-conflict-help-close" class="btn-primary" type="button">Got It</button>
       </div>
     </div>
   </div>

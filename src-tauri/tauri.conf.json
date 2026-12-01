@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ZedCopy",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "identifier": "com.zedcopy.portable",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -19,7 +19,9 @@
         "minHeight": 460,
         "decorations": false,
         "resizable": true,
-        "center": true
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#1e2025"
       }
     ],
     "security": {

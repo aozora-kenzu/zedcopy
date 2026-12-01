@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
@@ -47,6 +48,30 @@ pub struct CopyOptions {
     pub restartable: bool,
     pub subdirs: bool,
     pub mirror: bool,
+    #[serde(default)]
+    pub conflict_mode: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConflictItem {
+    pub rel_path: String,
+    pub name: String,
+    pub src_size: u64,
+    pub dest_size: u64,
+    pub src_modified_ms: i64,
+    pub dest_modified_ms: i64,
+    pub status: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConflictReport {
+    pub total_conflicts: u64,
+    pub same_count: u64,
+    pub newer_src_count: u64,
+    pub older_src_count: u64,
+    pub diff_size_count: u64,
+    pub existing_folders: u64,
+    pub samples: Vec<ConflictItem>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +96,7 @@ pub struct CopyProgress {
     pub done_bytes: u64,
     pub total_bytes: u64,
     pub speed_mbs: f64,
+    pub avg_speed_mbs: f64,
     pub current_file: String,
 }
 
@@ -89,6 +115,8 @@ pub struct DeleteProgress {
     pub percent: f64,
     pub deleted_items: u64,
     pub total_items: u64,
+    pub speed_items_sec: f64,
+    pub avg_items_sec: f64,
     pub current_path: String,
 }
 
@@ -440,6 +468,53 @@ mod clipboard_win {
     }
 }
 
+#[cfg(windows)]
+fn query_process_write_bytes(handle: *mut std::ffi::c_void) -> Option<u64> {
+    #[repr(C)]
+    struct IoCounters {
+        read_op: u64,
+        write_op: u64,
+        other_op: u64,
+        read_bytes: u64,
+        write_bytes: u64,
+        other_bytes: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessIoCounters(
+            h_process: *mut std::ffi::c_void,
+            lp_io_counters: *mut IoCounters,
+        ) -> i32;
+    }
+
+    if handle.is_null() {
+        return None;
+    }
+
+    let mut counters = IoCounters {
+        read_op: 0,
+        write_op: 0,
+        other_op: 0,
+        read_bytes: 0,
+        write_bytes: 0,
+        other_bytes: 0,
+    };
+
+    unsafe {
+        if GetProcessIoCounters(handle, &mut counters) != 0 {
+            Some(counters.write_bytes)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn query_process_write_bytes(_handle: *mut std::ffi::c_void) -> Option<u64> {
+    None
+}
+
 fn normalize_cli_path(raw: &str) -> String {
     let mut s = raw.trim().trim_matches('"').to_string();
     if s.len() == 2 && s.as_bytes()[1] == b':' {
@@ -485,18 +560,35 @@ fn parse_startup_context() -> StartupContext {
     }
 }
 
-fn apply_window_mode(window: &tauri::WebviewWindow, mini: bool) {
-    if mini {
-        let _ = window.unmaximize();
-        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(420.0, 165.0))));
-        let _ = window.set_size(Size::Logical(LogicalSize::new(490.0, 185.0)));
-        let _ = window.set_always_on_top(true);
-        let _ = window.center();
-    } else {
-        let _ = window.set_always_on_top(false);
-        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(680.0, 460.0))));
-        let _ = window.set_size(Size::Logical(LogicalSize::new(860.0, 580.0)));
-        let _ = window.center();
+fn apply_window_mode(window: &tauri::WebviewWindow, mode: &str) {
+    match mode {
+        "paste" => {
+            let _ = window.unmaximize();
+            let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(420.0, 215.0))));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(490.0, 245.0)));
+            let _ = window.set_always_on_top(true);
+            let _ = window.center();
+        }
+        "delete" => {
+            let _ = window.unmaximize();
+            let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(420.0, 240.0))));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(490.0, 270.0)));
+            let _ = window.set_always_on_top(true);
+            let _ = window.center();
+        }
+        "conflict" => {
+            let _ = window.unmaximize();
+            let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(480.0, 380.0))));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(560.0, 480.0)));
+            let _ = window.set_always_on_top(true);
+            let _ = window.center();
+        }
+        _ => {
+            let _ = window.set_always_on_top(false);
+            let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(680.0, 460.0))));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(860.0, 580.0)));
+            let _ = window.center();
+        }
     }
 }
 
@@ -506,9 +598,15 @@ fn get_startup_context(state: State<'_, AppState>) -> StartupContext {
 }
 
 #[tauri::command]
-fn set_window_mode(window: tauri::WebviewWindow, mini: bool) -> Result<(), String> {
-    apply_window_mode(&window, mini);
+fn set_window_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), String> {
+    apply_window_mode(&window, &mode);
     Ok(())
+}
+
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[tauri::command]
@@ -784,7 +882,208 @@ fn scan_sources(sources: &[String], recursive: bool) -> (u64, u64) {
     (total_files, total_bytes)
 }
 
-fn parse_robocopy_file_line(line: &str) -> Option<(bool, u64, String)> {
+const MAX_CONFLICT_DIFF_SAMPLES: usize = 80;
+const MAX_CONFLICT_SAME_SAMPLES: usize = 40;
+
+#[derive(Default)]
+struct ConflictAccumulator {
+    total_conflicts: u64,
+    same_count: u64,
+    newer_src_count: u64,
+    older_src_count: u64,
+    diff_size_count: u64,
+    existing_folders: u64,
+    diff_samples: Vec<ConflictItem>,
+    same_samples: Vec<ConflictItem>,
+}
+
+fn system_time_to_ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    let Ok(st) = t else {
+        return 0;
+    };
+    match st.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis().min(i64::MAX as u128) as i64,
+        Err(e) => -(e.duration().as_millis().min(i64::MAX as u128) as i64),
+    }
+}
+
+fn record_file_conflict(
+    acc: &mut ConflictAccumulator,
+    src_file: &Path,
+    dest_file: &Path,
+    rel_path: String,
+) {
+    let Ok(dest_meta) = std::fs::metadata(dest_file) else {
+        return;
+    };
+    if !dest_meta.is_file() {
+        return;
+    }
+    let Ok(src_meta) = std::fs::metadata(src_file) else {
+        return;
+    };
+    if !src_meta.is_file() {
+        return;
+    }
+
+    let src_size = src_meta.len();
+    let dest_size = dest_meta.len();
+    let src_modified_ms = system_time_to_ms(src_meta.modified());
+    let dest_modified_ms = system_time_to_ms(dest_meta.modified());
+    let time_diff = src_modified_ms.saturating_sub(dest_modified_ms);
+
+    // Use 2-second tolerance matching Robocopy's FAT/NTFS timestamp comparison window
+    let status = if time_diff > 2000 {
+        acc.newer_src_count += 1;
+        "newer_source"
+    } else if time_diff < -2000 {
+        acc.older_src_count += 1;
+        "older_source"
+    } else if src_size != dest_size {
+        acc.diff_size_count += 1;
+        "different"
+    } else {
+        acc.same_count += 1;
+        "same"
+    };
+
+    acc.total_conflicts += 1;
+
+    let name = src_file
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| rel_path.clone());
+
+    if status == "same" {
+        if acc.same_samples.len() < MAX_CONFLICT_SAME_SAMPLES {
+            acc.same_samples.push(ConflictItem {
+                rel_path,
+                name,
+                src_size,
+                dest_size,
+                src_modified_ms,
+                dest_modified_ms,
+                status: status.to_string(),
+            });
+        }
+    } else if acc.diff_samples.len() < MAX_CONFLICT_DIFF_SAMPLES {
+        acc.diff_samples.push(ConflictItem {
+            rel_path,
+            name,
+            src_size,
+            dest_size,
+            src_modified_ms,
+            dest_modified_ms,
+            status: status.to_string(),
+        });
+    }
+}
+
+fn scan_dir_conflicts(
+    src_dir: &Path,
+    dest_dir: &Path,
+    rel_prefix: &str,
+    recursive: bool,
+    acc: &mut ConflictAccumulator,
+) {
+    if !dest_dir.exists() || !dest_dir.is_dir() {
+        return;
+    }
+    acc.existing_folders += 1;
+
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}\\{}", rel_prefix, name)
+        };
+        let dest_child = dest_dir.join(&name);
+
+        if ft.is_dir() {
+            if recursive && dest_child.exists() && dest_child.is_dir() {
+                scan_dir_conflicts(&entry.path(), &dest_child, &rel, true, acc);
+            }
+        } else if ft.is_file() && dest_child.exists() && dest_child.is_file() {
+            record_file_conflict(acc, &entry.path(), &dest_child, rel);
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_copy_conflicts(
+    sources: Vec<String>,
+    destination: String,
+    recursive: bool,
+) -> Result<ConflictReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut acc = ConflictAccumulator::default();
+        let dest_root = Path::new(&destination);
+
+        for src in sources {
+            let src_path = Path::new(&src);
+            if !src_path.exists() {
+                continue;
+            }
+            if src_path.is_file() {
+                let file_name = src_path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if file_name.is_empty() {
+                    continue;
+                }
+                let target_file = dest_root.join(&file_name);
+                if target_file.exists() && target_file.is_file() {
+                    record_file_conflict(&mut acc, src_path, &target_file, file_name);
+                }
+            } else if src_path.is_dir() {
+                let folder_name = src_path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if folder_name.is_empty() {
+                    continue;
+                }
+                let target_dir = dest_root.join(&folder_name);
+                if target_dir.exists() && target_dir.is_dir() {
+                    scan_dir_conflicts(src_path, &target_dir, &folder_name, recursive, &mut acc);
+                }
+            }
+        }
+
+        let mut samples = acc.diff_samples;
+        let remaining = MAX_CONFLICT_DIFF_SAMPLES.saturating_sub(samples.len());
+        if remaining > 0 {
+            samples.extend(acc.same_samples.into_iter().take(remaining));
+        }
+
+        ConflictReport {
+            total_conflicts: acc.total_conflicts,
+            same_count: acc.same_count,
+            newer_src_count: acc.newer_src_count,
+            older_src_count: acc.older_src_count,
+            diff_size_count: acc.diff_size_count,
+            existing_folders: acc.existing_folders,
+            samples,
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to scan conflicts: {}", e))
+}
+
+fn parse_robocopy_file_line(line: &str, treat_same_as_copy: bool) -> Option<(bool, bool, u64, String)> {
     let mut rest = line.trim();
     let mut has_100 = false;
 
@@ -804,22 +1103,25 @@ fn parse_robocopy_file_line(line: &str) -> Option<(bool, u64, String)> {
         "*EXTRA File",
     ];
 
-    let mut matched_status = false;
+    let mut matched_status: Option<&str> = None;
     for status in STATUSES {
         if let Some(after_status) = rest.strip_prefix(status) {
             if after_status.is_empty()
                 || after_status.starts_with(char::is_whitespace)
             {
                 rest = after_status.trim_start();
-                matched_status = true;
+                matched_status = Some(status);
                 break;
             }
         }
     }
 
-    if !matched_status {
-        return None;
-    }
+    let status_name = matched_status?;
+    let is_already_done = match status_name {
+        "Extra File" | "*EXTRA File" => true,
+        "Same" => !treat_same_as_copy,
+        _ => false,
+    };
 
     let digit_end = rest
         .find(|c: char| !c.is_ascii_digit())
@@ -840,7 +1142,7 @@ fn parse_robocopy_file_line(line: &str) -> Option<(bool, u64, String)> {
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| file_part.to_string());
 
-    Some((has_100, bytes, file_name))
+    Some((has_100, is_already_done, bytes, file_name))
 }
 
 fn count_entries(path: &Path) -> u64 {
@@ -868,35 +1170,87 @@ struct DeleteTracker {
     app: AppHandle,
     deleted_items: u64,
     total_items: u64,
+    start_time: Instant,
     last_emit: Instant,
+    speed_samples: VecDeque<(Instant, u64)>,
 }
 
 impl DeleteTracker {
     fn new(app: AppHandle, total_items: u64) -> Self {
+        let now = Instant::now();
+        let mut speed_samples = VecDeque::new();
+        speed_samples.push_back((now, 0));
         Self {
             app,
             deleted_items: 0,
             total_items,
-            last_emit: Instant::now() - Duration::from_secs(1),
+            start_time: now,
+            last_emit: now - Duration::from_secs(1),
+            speed_samples,
         }
     }
 
     fn emit_now(&mut self, current_path: &str) {
+        let now = Instant::now();
         let percent = if self.total_items > 0 {
             ((self.deleted_items as f64 / self.total_items as f64) * 100.0).min(100.0)
         } else {
             100.0
         };
+        let elapsed_total = now.duration_since(self.start_time).as_secs_f64().max(0.05);
+        let avg_items_sec = (self.deleted_items as f64) / elapsed_total;
+
+        self.speed_samples.push_back((now, self.deleted_items));
+        while self.speed_samples.len() > 1 {
+            if let Some((front_t, _)) = self.speed_samples.front() {
+                if now.duration_since(*front_t) > Duration::from_millis(1000) {
+                    self.speed_samples.pop_front();
+                    continue;
+                }
+            }
+            break;
+        }
+
+        let speed_items_sec = if let Some((oldest_t, oldest_count)) = self.speed_samples.front() {
+            let win_secs = now.duration_since(*oldest_t).as_secs_f64();
+            if win_secs >= 0.12 {
+                (self.deleted_items.saturating_sub(*oldest_count) as f64) / win_secs
+            } else {
+                avg_items_sec
+            }
+        } else {
+            avg_items_sec
+        };
+
         let _ = self.app.emit(
             "delete-progress",
             DeleteProgress {
                 percent,
                 deleted_items: self.deleted_items,
                 total_items: self.total_items,
+                speed_items_sec,
+                avg_items_sec,
                 current_path: current_path.to_string(),
             },
         );
-        self.last_emit = Instant::now();
+        self.last_emit = now;
+    }
+
+    fn emit_final(&self) {
+        let elapsed_total = self.start_time.elapsed().as_secs_f64().max(0.05);
+        let final_items = self.deleted_items.max(self.total_items);
+        let avg_items_sec = (final_items as f64) / elapsed_total;
+        let _ = self.app.emit(
+            "delete-progress",
+            DeleteProgress {
+                percent: 100.0,
+                deleted_items: final_items,
+                total_items: self.total_items,
+                speed_items_sec: avg_items_sec,
+                avg_items_sec,
+                current_path: String::new(),
+            },
+        );
     }
 
     fn tick(&mut self, path: &Path) {
@@ -1032,15 +1386,7 @@ async fn delete_paths(app: AppHandle, paths: Vec<String>) -> Result<(), String> 
             }
         }
 
-        let _ = app_clone.emit(
-            "delete-progress",
-            DeleteProgress {
-                percent: 100.0,
-                deleted_items: tracker.deleted_items.max(tracker.total_items),
-                total_items: tracker.total_items,
-                current_path: String::new(),
-            },
-        );
+        tracker.emit_final();
 
         let _ = app_clone.emit(
             "delete-done",
@@ -1101,6 +1447,7 @@ async fn start_robocopy(
                 done_bytes: 0,
                 total_bytes,
                 speed_mbs: 0.0,
+                avg_speed_mbs: 0.0,
                 current_file: String::new(),
             },
         );
@@ -1110,12 +1457,16 @@ async fn start_robocopy(
         let mut last_log_emit = Instant::now() - Duration::from_secs(1);
         let mut log_batch: Vec<String> = Vec::with_capacity(128);
         let mut completed_bytes = 0u64;
+        let mut prior_sources_bytes = 0u64;
+        let mut max_emitted_bytes = 0u64;
         let mut completed_files = 0u64;
-        let mut current_file_bytes = 0u64;
+        let mut in_flight_sizes: VecDeque<u64> = VecDeque::new();
+        let mut speed_samples: VecDeque<(Instant, u64)> = VecDeque::new();
+        speed_samples.push_back((start_time, 0));
+        let mut active_file_pct = 0.0f64;
         let mut current_file_name = String::new();
         let mut error_count = 0u64;
         let stderr_errors = Arc::new(AtomicU64::new(0));
-        let is_mt = options.mt_threads.is_some();
         let mut last_exit_code = 0;
 
         let flush_logs = |batch: &mut Vec<String>, last_log_emit: &mut Instant| {
@@ -1139,31 +1490,62 @@ async fn start_robocopy(
             }
         };
 
-        let emit_progress = |force: bool,
-                             last_emit: &mut Instant,
-                             completed_bytes: u64,
-                             completed_files: u64,
-                             current_file_bytes: u64,
-                             current_file_pct: f64,
-                             current_file_name: &str| {
-            let partial = ((current_file_bytes as f64) * (current_file_pct / 100.0)) as u64;
-            let raw_done = completed_bytes.saturating_add(partial);
-            let done_bytes = if total_bytes > 0 {
+        let mut emit_progress = |force: bool,
+                                 last_emit: &mut Instant,
+                                 effective_completed_bytes: u64,
+                                 completed_files: u64,
+                                 in_flight_front_bytes: u64,
+                                 active_file_pct: f64,
+                                 current_file_name: &str| {
+            let partial = ((in_flight_front_bytes as f64) * (active_file_pct / 100.0)) as u64;
+            let raw_done = effective_completed_bytes.saturating_add(partial);
+            let clamped = if total_bytes > 0 {
                 raw_done.min(total_bytes)
             } else {
                 raw_done
             };
-            let percent = if total_bytes > 0 {
-                ((done_bytes as f64 / total_bytes as f64) * 100.0).min(100.0)
+            let done_bytes = clamped.max(max_emitted_bytes);
+            max_emitted_bytes = done_bytes;
+
+            // Cap active transfer progress at 99% until robocopy finishes waiting on OS flush
+            let raw_percent = if total_bytes > 0 {
+                (done_bytes as f64 / total_bytes as f64) * 100.0
             } else if total_files > 0 {
-                ((completed_files as f64 / total_files as f64) * 100.0).min(100.0)
+                (completed_files as f64 / total_files as f64) * 100.0
             } else {
                 0.0
             };
+            let percent = raw_percent.min(99.0);
 
-            if force || last_emit.elapsed() >= Duration::from_millis(75) || percent >= 100.0 {
-                let elapsed = start_time.elapsed().as_secs_f64().max(0.05);
-                let speed_mbs = (done_bytes as f64) / (1024.0 * 1024.0) / elapsed;
+            if force || last_emit.elapsed() >= Duration::from_millis(75) {
+                let now = Instant::now();
+                let elapsed_total = now.duration_since(start_time).as_secs_f64().max(0.05);
+                let avg_speed_mbs = (done_bytes as f64) / (1024.0 * 1024.0) / elapsed_total;
+
+                speed_samples.push_back((now, done_bytes));
+                while speed_samples.len() > 1 {
+                    if let Some((front_t, _)) = speed_samples.front() {
+                        if now.duration_since(*front_t) > Duration::from_millis(1200) {
+                            speed_samples.pop_front();
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                let speed_mbs = if let Some((oldest_t, oldest_bytes)) = speed_samples.front() {
+                    let win_secs = now.duration_since(*oldest_t).as_secs_f64();
+                    if win_secs >= 0.15 {
+                        (done_bytes.saturating_sub(*oldest_bytes) as f64)
+                            / (1024.0 * 1024.0)
+                            / win_secs
+                    } else {
+                        avg_speed_mbs
+                    }
+                } else {
+                    avg_speed_mbs
+                };
+
                 let _ = app_clone.emit(
                     "robocopy-progress",
                     CopyProgress {
@@ -1173,10 +1555,11 @@ async fn start_robocopy(
                         done_bytes,
                         total_bytes,
                         speed_mbs,
+                        avg_speed_mbs,
                         current_file: current_file_name.to_string(),
                     },
                 );
-                *last_emit = Instant::now();
+                *last_emit = now;
             }
         };
 
@@ -1193,6 +1576,7 @@ async fn start_robocopy(
             }
 
             let mut args: Vec<String> = Vec::new();
+            let single_file_target = src_path.is_file() || total_files <= 1;
 
             if src_path.is_file() {
                 let parent = src_path
@@ -1227,13 +1611,32 @@ async fn start_robocopy(
                 }
             }
 
-            if let Some(threads) = options.mt_threads {
-                if (1..=128).contains(&threads) {
-                    args.push(format!("/MT:{}", threads));
+            // Omit /MT for single-file transfers so robocopy streams smooth 0%..99% updates
+            if !single_file_target {
+                if let Some(threads) = options.mt_threads {
+                    if (1..=128).contains(&threads) {
+                        args.push(format!("/MT:{}", threads));
+                    }
                 }
             }
             if options.restartable {
                 args.push("/Z".to_string());
+            }
+
+            match options.conflict_mode.as_str() {
+                "skip" => {
+                    args.push("/XC".to_string());
+                    args.push("/XN".to_string());
+                    args.push("/XO".to_string());
+                }
+                "newer" => {
+                    args.push("/XO".to_string());
+                }
+                "overwrite" => {
+                    args.push("/IS".to_string());
+                    args.push("/IT".to_string());
+                }
+                _ => {}
             }
 
             // Emit exact bytes and clean output while keeping per-file % updates
@@ -1289,9 +1692,18 @@ async fn start_robocopy(
                         })
                     });
 
+                    #[cfg(windows)]
+                    let child_handle_addr: Option<usize> = child.raw_handle().map(|h| h as usize);
+                    #[cfg(not(windows))]
+                    let child_handle_addr: Option<usize> = None;
+
+                    let mut io_written_this_source = 0u64;
+
                     if let Some(mut stdout) = child.stdout.take() {
                         let mut buf = [0u8; 4096];
                         let mut pending: Vec<u8> = Vec::new();
+                        let mut io_tick = tokio::time::interval(Duration::from_millis(150));
+                        io_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
                         loop {
                             tokio::select! {
@@ -1307,12 +1719,31 @@ async fn start_robocopy(
                                             exit_code: -1,
                                             done_files: completed_files,
                                             total_files,
-                                            done_bytes: completed_bytes,
+                                            done_bytes: max_emitted_bytes.max(completed_bytes),
                                             error_count: error_count + stderr_errors.load(Ordering::Relaxed),
                                             cancelled: true,
                                         },
                                     );
                                     return;
+                                }
+                                _ = io_tick.tick() => {
+                                    if let Some(h_addr) = child_handle_addr {
+                                        if let Some(written) = query_process_write_bytes(h_addr as *mut std::ffi::c_void) {
+                                            io_written_this_source = io_written_this_source.max(written);
+                                            let effective_bytes = completed_bytes.max(
+                                                prior_sources_bytes.saturating_add(io_written_this_source),
+                                            );
+                                            emit_progress(
+                                                false,
+                                                &mut last_emit,
+                                                effective_bytes,
+                                                completed_files,
+                                                in_flight_sizes.front().copied().unwrap_or(0),
+                                                active_file_pct,
+                                                &current_file_name,
+                                            );
+                                        }
+                                    }
                                 }
                                 read_res = stdout.read(&mut buf) => {
                                     match read_res {
@@ -1347,20 +1778,25 @@ async fn start_robocopy(
                                                     if let Some(pct_str) = trimmed.strip_suffix('%') {
                                                         if let Ok(pct) = pct_str.trim().parse::<f64>() {
                                                             if (0.0..=100.0).contains(&pct) {
-                                                                let file_pct = if pct >= 100.0 && current_file_bytes > 0 {
-                                                                    completed_bytes = completed_bytes.saturating_add(current_file_bytes);
-                                                                    current_file_bytes = 0;
-                                                                    0.0
+                                                                if pct >= 100.0 {
+                                                                    if let Some(done_sz) = in_flight_sizes.pop_front() {
+                                                                        completed_bytes = completed_bytes.saturating_add(done_sz);
+                                                                        completed_files += 1;
+                                                                    }
+                                                                    active_file_pct = 0.0;
                                                                 } else {
-                                                                    pct
-                                                                };
+                                                                    active_file_pct = pct;
+                                                                }
+                                                                let effective_bytes = completed_bytes.max(
+                                                                    prior_sources_bytes.saturating_add(io_written_this_source),
+                                                                );
                                                                 emit_progress(
                                                                     false,
                                                                     &mut last_emit,
-                                                                    completed_bytes,
+                                                                    effective_bytes,
                                                                     completed_files,
-                                                                    current_file_bytes,
-                                                                    file_pct,
+                                                                    in_flight_sizes.front().copied().unwrap_or(0),
+                                                                    active_file_pct,
                                                                     &current_file_name,
                                                                 );
                                                                 continue;
@@ -1375,25 +1811,26 @@ async fn start_robocopy(
                                                         &mut error_count,
                                                     );
 
-                                                    if let Some((has_100, bytes, name)) = parse_robocopy_file_line(trimmed) {
+                                                    let treat_same_as_copy = options.conflict_mode == "overwrite";
+                                                    if let Some((has_100, is_already_done, bytes, name)) = parse_robocopy_file_line(trimmed, treat_same_as_copy) {
                                                         current_file_name = name;
-                                                        completed_files += 1;
-                                                        if is_mt || has_100 {
+                                                        if has_100 || is_already_done || bytes == 0 {
                                                             completed_bytes = completed_bytes.saturating_add(bytes);
-                                                            current_file_bytes = 0;
+                                                            completed_files += 1;
+                                                            active_file_pct = 0.0;
                                                         } else {
-                                                            if current_file_bytes > 0 {
-                                                                completed_bytes = completed_bytes.saturating_add(current_file_bytes);
-                                                            }
-                                                            current_file_bytes = bytes;
+                                                            in_flight_sizes.push_back(bytes);
                                                         }
+                                                        let effective_bytes = completed_bytes.max(
+                                                            prior_sources_bytes.saturating_add(io_written_this_source),
+                                                        );
                                                         emit_progress(
                                                             false,
                                                             &mut last_emit,
-                                                            completed_bytes,
+                                                            effective_bytes,
                                                             completed_files,
-                                                            current_file_bytes,
-                                                            0.0,
+                                                            in_flight_sizes.front().copied().unwrap_or(0),
+                                                            active_file_pct,
                                                             &current_file_name,
                                                         );
                                                     }
@@ -1420,14 +1857,18 @@ async fn start_robocopy(
                         let _ = handle.await;
                     }
 
-                    if current_file_bytes > 0 {
-                        completed_bytes = completed_bytes.saturating_add(current_file_bytes);
-                        current_file_bytes = 0;
-                    }
-
                     if let Ok(status) = child.wait().await {
                         last_exit_code = status.code().unwrap_or(0);
                     }
+
+                    while let Some(rem) = in_flight_sizes.pop_front() {
+                        completed_bytes = completed_bytes.saturating_add(rem);
+                        completed_files += 1;
+                    }
+                    active_file_pct = 0.0;
+                    prior_sources_bytes = prior_sources_bytes
+                        .saturating_add(io_written_this_source)
+                        .max(completed_bytes);
                 }
                 Err(e) => {
                     push_log(
@@ -1457,6 +1898,7 @@ async fn start_robocopy(
                     done_bytes: final_bytes,
                     total_bytes: final_bytes,
                     speed_mbs,
+                    avg_speed_mbs: speed_mbs,
                     current_file: String::new(),
                 },
             );
@@ -1494,7 +1936,7 @@ async fn cancel_robocopy(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let startup_context = parse_startup_context();
-    let start_in_mini = startup_context.mode == "paste";
+    let initial_mode = startup_context.mode.clone();
 
     tauri::Builder::default()
         .manage(AppState {
@@ -1502,10 +1944,18 @@ pub fn run() {
             startup_context,
         })
         .setup(move |app| {
-            if start_in_mini {
-                if let Some(window) = app.get_webview_window("main") {
-                    apply_window_mode(&window, true);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_background_color(Some(tauri::window::Color(30, 32, 37, 255)));
+                if initial_mode == "paste" || initial_mode == "delete" {
+                    apply_window_mode(&window, &initial_mode);
                 }
+                let fallback_win = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    if !fallback_win.is_visible().unwrap_or(true) {
+                        let _ = fallback_win.show();
+                    }
+                });
             }
             Ok(())
         })
@@ -1516,10 +1966,12 @@ pub fn run() {
             pick_folder,
             get_startup_context,
             set_window_mode,
+            show_main_window,
             read_clipboard_paths,
             get_context_menu_status,
             set_context_menu,
             inspect_paths,
+            check_copy_conflicts,
             start_robocopy,
             cancel_robocopy,
             delete_paths,
