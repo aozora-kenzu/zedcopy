@@ -1,15 +1,22 @@
+<div align="center">
+
+<img src="src-tauri/icons/icon.png" alt="ZedCopy Icon" width="88" height="88" />
+
 # ZedCopy
 
-A fast, lightweight, portable Windows utility for high-speed file transfers (`robocopy.exe`) and recursive file/folder deletion, wrapped in a clean **Zed.dev One Dark** frameless desktop interface built with **Tauri v2** and **Rust**.
+**Portable Fast Robocopy & Recursive Delete Manager for Windows**
 
-[![Release](https://img.shields.io/github/v/release/aozora-kenzu/zedcopy?style=flat-square&color=98C379&label=Release)](https://github.com/aozora-kenzu/zedcopy/releases/latest)
+A fast, lightweight, portable Windows utility for high-speed multi-threaded file transfers (`robocopy.exe`) and safe recursive file/folder deletion, wrapped in a sleek **Zed.dev One Dark** frameless desktop interface built with **Tauri v2** and **Rust**.
+
+[![Latest Release](https://img.shields.io/github/v/release/aozora-kenzu/zedcopy?style=flat-square&color=98C379&label=Release)](https://github.com/aozora-kenzu/zedcopy/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/aozora-kenzu/zedcopy/total?style=flat-square&color=61AFEF&logo=github&label=Downloads)](https://github.com/aozora-kenzu/zedcopy/releases)
-[![Download Portable EXE](https://img.shields.io/badge/Download-Portable%20.exe-98C379?style=flat-square&logo=windows&logoColor=white)](https://github.com/aozora-kenzu/zedcopy/releases/latest/download/zedcopy.exe)
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=black)
-![Vite](https://img.shields.io/badge/Vite-5.4-646CFF?style=flat-square&logo=vite&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-61AFEF?style=flat-square)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/aozora-kenzu/zedcopy/releases/latest)
+[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-61AFEF?style=flat-square)](LICENSE)
+
+[**Download Portable `.exe` (Latest Release)**](https://github.com/aozora-kenzu/zedcopy/releases/latest)
+
+</div>
 
 ---
 
@@ -41,6 +48,25 @@ Get the latest portable build from the [GitHub Releases](https://github.com/aozo
 - **Built-in Tutorial Info & Portable Auto-Updater**: Includes an in-app **Tutorial Info** usage guide alongside **About**, automatic GitHub Release update checks with a notification banner, manual **Check App Update**, and **Update & Restart** self-replacement for portable `.exe` users.
 - **Native HiDPI Drag & Drop & Silent Execution**: Converts physical cursor coordinates with `devicePixelRatio` for accurate drop-zone targeting on scaled Windows displays and executes `robocopy` without flashing console windows (`CREATE_NO_WINDOW`).
 - **Collapsible Output Log Drawer**: Streams live Robocopy and deletion logs with minimize/expand and clear controls.
+
+---
+
+## Screenshots
+
+### Copy Mode & Realtime Speed Graph
+![ZedCopy Copy Mode](screenshots/copy-mode.png)
+
+### Windows-Style Conflict Control & File Comparison
+![ZedCopy Conflict Control](screenshots/conflict-modal.png)
+
+### Delete Mode (Safe Recursive Fast Remove)
+![ZedCopy Delete Mode](screenshots/delete-mode.png)
+
+### Mini Transfer Mode (Explorer Right-Click)
+<img src="screenshots/mini-mode.png" alt="ZedCopy Mini Transfer Mode" width="490" />
+
+### About & Portable Auto-Updater
+![ZedCopy About Modal](screenshots/about.png)
 
 ---
 
@@ -132,3 +158,13 @@ zedcopy/
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
+
+---
+
+## Contact & Support
+
+- **Developer**: AKZ Team
+- **Email**: `aozora@botsec.dev`
+- **Website**: https://botsec.dev
+- **Telegram**: https://t.me/AozoraKZ
+- **Releases & Updates**: https://github.com/aozora-kenzu/zedcopy/releases
